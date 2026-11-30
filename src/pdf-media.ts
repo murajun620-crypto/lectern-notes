@@ -17,6 +17,7 @@ import {
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type { MediaPlacement } from './model';
 import type { readVectorSource } from './pdf-background';
+import { drawPdfInk } from './pdf-ink';
 import { getAsset } from './storage';
 
 type Source = Awaited<ReturnType<typeof readVectorSource>>;
@@ -147,6 +148,8 @@ export function createPdfMediaPainter(
           popGraphicsState(),
         );
       }
+      if (placement.ink)
+        drawPdfInk(out, placement.ink.strokes, { ...placement, ink: placement.ink });
     }
     out.pushOperators(popGraphicsState());
   };

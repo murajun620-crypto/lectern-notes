@@ -29,6 +29,11 @@ export type Video = {
   height: number;
   collapsed?: boolean;
 };
+export type MediaInk = {
+  width: number;
+  height: number;
+  strokes: Stroke[];
+};
 export type MediaPlacement = {
   id: string;
   assetId: string;
@@ -37,12 +42,15 @@ export type MediaPlacement = {
   y: number;
   width: number;
   height: number;
+  ink?: MediaInk;
 } & ({ kind: 'image'; mimeType: 'image/png' | 'image/jpeg' } | { kind: 'pdf'; sourcePage: number });
 export type PaperPattern = 'lined' | 'grid';
 export type Page = {
   id: string;
   assetId?: string;
   sourcePage?: number;
+  /** Image background used by an attachment's focused view. */
+  image?: { assetId: string; mimeType: 'image/png' | 'image/jpeg' };
   paper?: PaperPattern;
   width: number;
   height: number;

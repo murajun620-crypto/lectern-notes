@@ -230,10 +230,79 @@ const finite = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 const safeId = /^[\w-]{1,80}$/;
 const sourcePageNumber = (value: unknown) => finite(value, 1, 20000) && Number.isInteger(value);
+function fail() {
+  throw new Error('バックアップのデータ形式が不正です。');
+}
+function validateStrokes(strokes: Page['strokes']) {
+  if (!Array.isArray(strokes) || strokes.length > 100000) return fail();
+  for (const s of strokes) {
+    if (
+      !s ||
+      typeof s.id !== 'string' ||
+      !['pen', 'highlighter'].includes(s.tool) ||
+      (s.penKind !== undefined && (s.tool !== 'pen' || !isPenKind(s.penKind))) ||
+      (s.circle !== undefined &&
+        (s.tool !== 'pen' ||
+          !s.circle ||
+          !finite(s.circle.x, -20000, 40000) ||
+          !finite(s.circle.y, -20000, 40000) ||
+          !finite(s.circle.radius, Number.MIN_VALUE, 60000))) ||
+      !/^#[0-9a-f]{6}$/i.test(s.color) ||
+      !finite(s.width, 0.1, 100) ||
+      !Array.isArray(s.points) ||
+      !s.points.length ||
+      s.points.length > 200000
+    )
+      return fail();
+    for (const pt of s.points)
+      if (
+        !pt ||
+        !finite(pt.x, -20000, 40000) ||
+        !finite(pt.y, -20000, 40000) ||
+        !finite(pt.p, 0, 1)
+      )
+        return fail();
+    if (s.polygon !== undefined) {
+      const count = s.points.length;
+      const first = s.points[0];
+      const last = s.points.at(-1)!;
+      if (
+        s.polygon !== true ||
+        s.tool !== 'pen' ||
+        s.circle !== undefined ||
+        (count !== 4 && count !== 5) ||
+        first.x !== last.x ||
+        first.y !== last.y
+      )
+        return fail();
+    }
+    if (s.erasures !== undefined) {
+      if (!Array.isArray(s.erasures) || s.erasures.length > 10000) return fail();
+      let count = 0;
+      for (const e of s.erasures) {
+        if (
+          !e ||
+          typeof e.id !== 'string' ||
+          !finite(e.width, 0.00001, 2000) ||
+          !Array.isArray(e.points) ||
+          !e.points.length
+        )
+          return fail();
+        count += e.points.length;
+        if (count > 200000) return fail();
+        for (const pt of e.points)
+          if (
+            !pt ||
+            !finite(pt.x, -20000, 40000) ||
+            !finite(pt.y, -20000, 40000) ||
+            !finite(pt.p, 0, 1)
+          )
+            return fail();
+      }
+    }
+  }
+}
 export function validateProject(p: unknown): asserts p is Project {
-  const fail = () => {
-    throw new Error('バックアップのデータ形式が不正です。');
-  };
   if (!p || typeof p !== 'object') return fail();
   const q = p as Project;
   if (
@@ -261,9 +330,8 @@ export function validateProject(p: unknown): asserts p is Project {
       !finite(pg.height, 1, 20000) ||
       (pg.paper !== undefined &&
         (pg.assetId !== undefined || (pg.paper !== 'lined' && pg.paper !== 'grid'))) ||
-      !Array.isArray(pg.strokes) ||
+      pg.image !== undefined ||
       !Array.isArray(pg.videos) ||
-      pg.strokes.length > 100000 ||
       pg.videos.length > 100
     )
       return fail();
@@ -275,72 +343,7 @@ export function validateProject(p: unknown): asserts p is Project {
         !sourcePageNumber(pg.sourcePage))
     )
       return fail();
-    for (const s of pg.strokes) {
-      if (
-        !s ||
-        typeof s.id !== 'string' ||
-        !['pen', 'highlighter'].includes(s.tool) ||
-        (s.penKind !== undefined && (s.tool !== 'pen' || !isPenKind(s.penKind))) ||
-        (s.circle !== undefined &&
-          (s.tool !== 'pen' ||
-            !s.circle ||
-            !finite(s.circle.x, -20000, 40000) ||
-            !finite(s.circle.y, -20000, 40000) ||
-            !finite(s.circle.radius, Number.MIN_VALUE, 60000))) ||
-        !/^#[0-9a-f]{6}$/i.test(s.color) ||
-        !finite(s.width, 0.1, 100) ||
-        !Array.isArray(s.points) ||
-        !s.points.length ||
-        s.points.length > 200000
-      )
-        return fail();
-      for (const pt of s.points)
-        if (
-          !pt ||
-          !finite(pt.x, -20000, 40000) ||
-          !finite(pt.y, -20000, 40000) ||
-          !finite(pt.p, 0, 1)
-        )
-          return fail();
-      if (s.polygon !== undefined) {
-        const count = s.points.length;
-        const first = s.points[0];
-        const last = s.points.at(-1)!;
-        if (
-          s.polygon !== true ||
-          s.tool !== 'pen' ||
-          s.circle !== undefined ||
-          (count !== 4 && count !== 5) ||
-          first.x !== last.x ||
-          first.y !== last.y
-        )
-          return fail();
-      }
-      if (s.erasures !== undefined) {
-        if (!Array.isArray(s.erasures) || s.erasures.length > 10000) return fail();
-        let count = 0;
-        for (const e of s.erasures) {
-          if (
-            !e ||
-            typeof e.id !== 'string' ||
-            !finite(e.width, 0.00001, 2000) ||
-            !Array.isArray(e.points) ||
-            !e.points.length
-          )
-            return fail();
-          count += e.points.length;
-          if (count > 200000) return fail();
-          for (const pt of e.points)
-            if (
-              !pt ||
-              !finite(pt.x, -20000, 40000) ||
-              !finite(pt.y, -20000, 40000) ||
-              !finite(pt.p, 0, 1)
-            )
-              return fail();
-        }
-      }
-    }
+    validateStrokes(pg.strokes);
     const videoBounds = videoPlacementBounds(pg);
     for (const v of pg.videos)
       if (
@@ -381,6 +384,12 @@ export function validateProject(p: unknown): asserts p is Project {
             : item.kind !== 'pdf' || !sourcePageNumber(item.sourcePage))
         )
           return fail();
+        if (item.ink !== undefined) {
+          const ink = item.ink;
+          if (!ink || !finite(ink.width, 0.001, 20000) || !finite(ink.height, 0.001, 20000))
+            return fail();
+          validateStrokes(ink.strokes);
+        }
         mediaIds.add(item.id);
       }
     }

@@ -52,7 +52,103 @@ async function drag(page: Page, handle: Locator, dx: number, dy: number) {
   await page.mouse.up();
 }
 
-test('an image opens in place and retains its moved and resized placement after reload', async ({
+async function expectFocusReady(page: Page) {
+  const focus = page.getByTestId('media-focus');
+  await expect(focus).toHaveAttribute('data-phase', 'open');
+  await expect(focus.locator('.media-focus-viewport')).toHaveAttribute('data-ready', 'true');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const overlay = (await focus.boundingBox())!;
+  expect(overlay.x).toBe(0);
+  expect(overlay.y).toBe(0);
+  expect(overlay.width).toBe(page.viewportSize()!.width);
+  expect(overlay.height).toBe(page.viewportSize()!.height);
+  return focus;
+}
+
+async function pauseZoomAnimation(page: Page) {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args);
+      if (this.classList.contains('media-focus-zoom-layer')) animation.pause();
+      return animation;
+    };
+  });
+}
+
+async function finishZoomAnimation(focus: Locator) {
+  const layer = focus.locator('.media-focus-zoom-layer');
+  await expect.poll(() => layer.evaluate((element) => element.getAnimations().length)).toBe(1);
+  return layer.evaluate((element) => {
+    const [animation] = element.getAnimations();
+    const duration = animation.effect?.getComputedTiming().duration;
+    if (typeof duration !== 'number' || duration <= 0) throw new Error('Expected animated zoom');
+    const measure = (time: number) => {
+      animation.currentTime = time;
+      const { width, height, left, top } = element.getBoundingClientRect();
+      return { width, height, left, top };
+    };
+    const first = measure(0);
+    const middle = measure(duration / 2);
+    const last = measure(duration);
+    animation.finish();
+    return { first, middle, last };
+  });
+}
+
+async function writePencilLine(focus: Locator) {
+  await focus.getByTestId('stage').evaluate((stage) => {
+    const target = stage as HTMLElement;
+    const paper = target.querySelector('[data-testid="pdf-page"]')!.getBoundingClientRect();
+    const pen = (type: string, fraction: number, touching: boolean) =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerId: 81,
+          pointerType: 'pen',
+          isPrimary: true,
+          button: 0,
+          buttons: touching ? 1 : 0,
+          pressure: touching ? 0.5 : 0,
+          clientX: paper.left + paper.width * fraction,
+          clientY: paper.top + paper.height * 0.56,
+        }),
+      );
+    // Synthetic events have no active native pointer to capture.
+    const capture = target.setPointerCapture;
+    target.setPointerCapture = () => {};
+    try {
+      pen('pointerdown', 0.25, true);
+      for (let step = 1; step <= 10; step++) pen('pointermove', 0.25 + step * 0.05, true);
+      pen('pointerup', 0.75, false);
+    } finally {
+      target.setPointerCapture = capture;
+    }
+  });
+}
+
+async function expectFocusedInk(focus: Locator, visible = true) {
+  await expect
+    .poll(() =>
+      focus.getByTestId('ink-canvas').evaluate((canvas: HTMLCanvasElement) => {
+        const paper = canvas.parentElement!.querySelector('[data-testid="pdf-page"]')!;
+        const view = paper.getBoundingClientRect();
+        const area = canvas.getBoundingClientRect();
+        const x = Math.round(
+          ((view.left + view.width / 2 - area.left) / area.width) * canvas.width,
+        );
+        const y = Math.round(
+          ((view.top + view.height * 0.56 - area.top) / area.height) * canvas.height,
+        );
+        const pixels = canvas.getContext('2d')!.getImageData(x - 3, y - 3, 7, 7).data;
+        return pixels.some((value, index) => index % 4 === 3 && value > 30);
+      }),
+    )
+    .toBe(visible);
+}
+
+test('a PNG zooms directly from its thumbnail and keeps Pencil notes through returning, editing and reload', async ({
   page,
 }) => {
   await openSample(page);
@@ -77,20 +173,64 @@ test('an image opens in place and retains its moved and resized placement after 
   const before = (await storedProject(page)).pages[0].media![0];
   await page.getByLabel('表示倍率').selectOption('1.5');
   const originalView = await card.boundingBox();
-  await card.getByRole('button', { name: '画像を拡大', exact: true }).tap();
-  const reader = page.getByRole('dialog', { name: '講義の図.png', exact: true });
-  await expectImageLoaded(reader.locator('img'));
-  await reader.getByRole('button', { name: '元のページに戻る', exact: true }).click();
-  await expect(reader).toBeHidden();
+  const thumbnail = card.getByRole('button', { name: '画像を拡大', exact: true });
+  const origin = (await thumbnail.boundingBox())!;
+  await pauseZoomAnimation(page);
+  await thumbnail.tap();
+  const focus = page.getByTestId('media-focus');
+  await expect(focus).toHaveAttribute('data-phase', 'opening');
+  const expansion = await finishZoomAnimation(focus);
+  expect(expansion.first.left).toBeCloseTo(origin.x, 0);
+  expect(expansion.first.top).toBeCloseTo(origin.y, 0);
+  expect(expansion.first.width).toBeCloseTo(origin.width, 0);
+  expect(expansion.middle.width).toBeGreaterThan(expansion.first.width);
+  expect(expansion.last.width).toBeGreaterThan(expansion.middle.width);
+  await expectFocusReady(page);
+
+  await writePencilLine(focus);
+  await expectFocusedInk(focus);
+  const undo = focus.getByRole('button', { name: '元に戻す', exact: true });
+  await undo.click();
+  await expectFocusedInk(focus, false);
+  await focus.getByRole('button', { name: 'やり直す', exact: true }).click();
+  await expectFocusedInk(focus);
+  await expect
+    .poll(async () => (await storedProject(page)).pages[0].media?.[0].ink?.strokes.length)
+    .toBe(1);
+  const ink = (await storedProject(page)).pages[0].media![0].ink!;
+  expect(ink.strokes[0].points[0].x / ink.width).toBeCloseTo(0.25, 2);
+  expect(ink.strokes[0].points[0].y / ink.height).toBeCloseTo(0.56, 2);
+
+  const back = focus.getByRole('button', { name: '元のページに戻る', exact: true });
+  await back.click();
+  await expect(focus).toHaveAttribute('data-phase', 'closing');
+  const contraction = await finishZoomAnimation(focus);
+  expect(contraction.first.width).toBeGreaterThan(contraction.middle.width);
+  expect(contraction.middle.width).toBeGreaterThan(contraction.last.width);
+  expect(contraction.last.width).toBeCloseTo(origin.width, 0);
+  await expect(focus).toHaveCount(0);
   expect(await card.boundingBox()).toEqual(originalView);
   await expect(page.getByLabel('ページ番号')).toHaveValue('1');
   await expect(page.getByLabel('表示倍率')).toHaveValue('1.5');
   expect((await storedProject(page)).pages[0].strokes).toHaveLength(0);
+  await expect(card.locator('.media-thumbnail-ink')).toBeVisible();
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await thumbnail.tap();
+  await expectFocusReady(page);
+  await expectFocusedInk(focus);
+  await back.click();
+  await expect(focus).toHaveCount(0);
 
   await card.getByRole('button', { name: '配置を編集', exact: true }).click();
   const controls = page.getByRole('group', { name: '配置の編集', exact: true });
-  await drag(page, controls.getByRole('button', { name: '配置を移動', exact: true }), 54, 26);
-  await drag(page, controls.getByRole('button', { name: '配置のサイズ変更', exact: true }), 42, 22);
+  const move = controls.getByRole('button', { name: '配置を移動', exact: true });
+  const resize = controls.getByRole('button', { name: '配置のサイズ変更', exact: true });
+  const resizeRect = (await resize.boundingBox())!;
+  expect(resizeRect.width).toBeGreaterThanOrEqual(44);
+  expect(resizeRect.y + resizeRect.height / 2).toBeCloseTo(origin.y + origin.height, 0);
+  await drag(page, move, 54, 26);
+  await drag(page, resize, 42, 22);
   await expect
     .poll(async () => (await storedProject(page)).pages[0].media![0].width)
     .toBeGreaterThan(before.width);
@@ -98,10 +238,16 @@ test('an image opens in place and retains its moved and resized placement after 
   expect(after.x).toBeGreaterThan(before.x);
   expect(after.y).toBeGreaterThan(before.y);
   expect(after.width / after.height).toBeCloseTo(before.width / before.height, 5);
+  expect(after.ink).toEqual(ink);
 
   await page.reload();
   await expectImageLoaded(card.locator('img'));
   expect((await storedProject(page)).pages[0].media![0]).toEqual(after);
+  await thumbnail.tap();
+  await expectFocusReady(page);
+  await expectFocusedInk(focus);
+  await back.click();
+  await expect(focus).toHaveCount(0);
   await card.getByRole('button', { name: '配置を編集', exact: true }).click();
   await controls.getByRole('button', { name: '配置を削除', exact: true }).click();
   await expect(card).toHaveCount(0);
@@ -110,7 +256,7 @@ test('an image opens in place and retains its moved and resized placement after 
   await expectImageLoaded(card.locator('img'));
 });
 
-test('a selected landscape PDF page opens from a thumbnail without adding a lecture page', async ({
+test('a selected landscape PDF page keeps its Pencil notes separate in both lecture display modes', async ({
   page,
 }) => {
   await openSample(page);
@@ -140,14 +286,22 @@ test('a selected landscape PDF page opens from a thumbnail without adding a lect
     expect.objectContaining({ kind: 'pdf', name: '素材.pdf・2ページ' }),
   ]);
 
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await card.getByRole('button', { name: 'PDFページを拡大', exact: true }).tap();
-  const reader = page.getByRole('dialog', { name: '素材.pdf・2ページ', exact: true });
-  const fullPage = reader.locator('img');
-  await expectImageLoaded(fullPage);
-  expect(
-    await fullPage.evaluate((image: HTMLImageElement) => image.naturalWidth / image.naturalHeight),
-  ).toBeCloseTo(2, 1);
-  await reader.getByRole('button', { name: '元のページに戻る', exact: true }).click();
+  const focus = await expectFocusReady(page);
+  const paper = (await focus.getByTestId('pdf-page').boundingBox())!;
+  expect(paper.width / paper.height).toBeCloseTo(2, 2);
+  await writePencilLine(focus);
+  await expectFocusedInk(focus);
+  await expect
+    .poll(async () => (await storedProject(page)).pages[1].media?.[0].ink?.strokes.length)
+    .toBe(1);
+  const ink = (await storedProject(page)).pages[1].media![0].ink!;
+  expect(ink.width / ink.height).toBeCloseTo(2, 2);
+  expect((await storedProject(page)).pages[1].strokes).toHaveLength(0);
+  const back = focus.getByRole('button', { name: '元のページに戻る', exact: true });
+  await back.click();
+  await expect(focus).toHaveCount(0);
   await expect(page.getByLabel('ページ番号')).toHaveValue('2');
 
   await page.getByRole('button', { name: '前のページ', exact: true }).click();
@@ -156,5 +310,17 @@ test('a selected landscape PDF page opens from a thumbnail without adding a lect
   await page.getByRole('button', { name: '次のページ', exact: true }).click();
   await expect(page.getByLabel('ページ番号')).toHaveValue('2');
   await page.getByLabel('ページ表示').selectOption('single');
-  await expectImageLoaded(page.getByTestId('pdf-page').getByTestId('media-box').locator('img'));
+  const singleCard = page.getByTestId('pdf-page').getByTestId('media-box');
+  await expectImageLoaded(singleCard.locator('img'));
+  await singleCard.getByRole('button', { name: 'PDFページを拡大', exact: true }).tap();
+  await expectFocusReady(page);
+  await expectFocusedInk(focus);
+  await back.click();
+  await expect(focus).toHaveCount(0);
+  await page.reload();
+  await expectImageLoaded(singleCard.locator('img'));
+  expect((await storedProject(page)).pages[1].media![0].ink).toEqual(ink);
+  await singleCard.getByRole('button', { name: 'PDFページを拡大', exact: true }).tap();
+  await expectFocusReady(page);
+  await expectFocusedInk(focus);
 });

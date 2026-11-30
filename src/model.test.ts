@@ -201,6 +201,33 @@ describe('backup validation', () => {
     ];
     expect(() => validateProject(project)).toThrow();
   });
+  it('applies the same stroke validation to attachment ink', () => {
+    const project = valid();
+    const ink = { width: 100, height: 100, strokes: [triangleStroke] };
+    project.pages[0].media = [
+      {
+        kind: 'image',
+        mimeType: 'image/png',
+        id: 'card',
+        assetId: 'photo',
+        name: 'photo.png',
+        x: 0,
+        y: 0,
+        width: 50,
+        height: 50,
+        ink,
+      },
+    ];
+    expect(() => validateProject(project)).not.toThrow();
+    for (const bad of [
+      { ...ink, width: 0 },
+      { ...ink, height: Infinity },
+      { ...ink, strokes: [{ ...triangleStroke, width: NaN }] },
+    ]) {
+      project.pages[0].media[0].ink = bad;
+      expect(() => validateProject(project)).toThrow();
+    }
+  });
   it('accepts optional subject and academic year tags and rejects malformed fields', () => {
     expect(() =>
       validateProject({ ...valid(), subject: '物理学', academicYear: '2026' }),

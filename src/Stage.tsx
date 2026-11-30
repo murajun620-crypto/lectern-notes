@@ -138,6 +138,9 @@ type Props = {
   registerPlayback: RegisterPlayback;
   fitWidth: boolean;
   showFooter: boolean;
+  mediaFocus?: boolean;
+  suspended?: boolean;
+  onMediaReady?: () => void;
   zoom: number;
   onInkScaleChange: (scale: number) => void;
   inkClipboard: Stroke[];
@@ -147,7 +150,12 @@ type Props = {
   setZoom: (z: number) => void;
   onChange: (pageId: string, edit: (previous: Page) => Page) => void;
   onInsertPdfVideo: (pageId: string, url: string) => void;
-  onOpenMedia: (placement: MediaPlacement) => void;
+  onOpenMedia: (
+    ownerId: string,
+    placement: MediaPlacement,
+    anchor: HTMLElement,
+    thumbnail: string,
+  ) => void;
   onNavigate: (delta: number) => void;
   onError: (s: string) => void;
 };
@@ -173,6 +181,9 @@ export default function Stage({
   registerPlayback,
   fitWidth,
   showFooter,
+  mediaFocus = false,
+  suspended = false,
+  onMediaReady,
   zoom,
   onInkScaleChange,
   inkClipboard,
@@ -204,7 +215,7 @@ export default function Stage({
   const [playingVideo, setPlayingVideo] = useState<string | null>(null);
   const selectingText = tool === 'text';
   const fingerLinks = tool === 'pen';
-  const canUsePdfLinks = selectingText || tool === 'hand' || fingerLinks;
+  const canUsePdfLinks = !mediaFocus && (selectingText || tool === 'hand' || fingerLinks);
   const linkPress = useRef<
     | (Position & {
         pointerId: number;
@@ -358,7 +369,7 @@ export default function Stage({
     onFocusPage,
   );
   const {
-    fit,
+    fit: pageFit,
     captureLocation,
     contentBounds,
     paintStack,
@@ -366,13 +377,14 @@ export default function Stage({
     settleStack,
     takePagePan,
   } = stack;
+  const fit = mediaFocus ? Math.min(size.w / page.width, size.h / page.height) : pageFit;
   const paintOverlays = useCallback(
     (view: PageView) => {
       paintPreview.current(view);
       observePdf.current(view);
-      onInkScaleChange(fit * view.zoom);
+      if (!suspended) onInkScaleChange(fit * view.zoom);
     },
-    [fit, onInkScaleChange],
+    [fit, onInkScaleChange, suspended],
   );
   const {
     view,
@@ -410,6 +422,11 @@ export default function Stage({
     settleStack,
     takePagePan,
   });
+  useLayoutEffect(() => {
+    if (!suspended) return;
+    if (interacting.current || stopCoast()) commitView(false);
+    lasers.current = [];
+  }, [suspended, commitView, interacting, stopCoast]);
   useImperativeHandle(captureViewRef, () => () => captureLocation(view.current), [
     captureLocation,
     view,
@@ -478,6 +495,7 @@ export default function Stage({
     isBusy: pdfBusy,
     liveBusy: livePdfBusy,
     showDetail,
+    suspended,
   });
   const {
     inkCanvas,
@@ -616,14 +634,16 @@ export default function Stage({
   }, [tool, eraserWidth, page.id]);
   useLayoutEffect(() => {
     const el = viewport.current!;
-    const ro = new ResizeObserver(() => {
+    const measure = () => {
       const w = el.clientWidth,
         h = el.clientHeight;
-      setSize((current) => (current.w === w && current.h === h ? current : { w, h }));
-    });
+      if (w && h) setSize((current) => (current.w === w && current.h === h ? current : { w, h }));
+    };
+    if (mediaFocus) measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [mediaFocus]);
   useLayoutEffect(() => {
     pencilFinish.current?.finish();
     setSelection([]);
@@ -641,6 +661,7 @@ export default function Stage({
     palm.current.penUp(nativePencil, performance.now());
   }, [page.id, clearInkGesture]);
   useEffect(() => {
+    if (suspended) return;
     const reset = () => {
       pencilFinish.current?.finish();
       hideEraser();
@@ -675,7 +696,7 @@ export default function Stage({
       window.removeEventListener('pointerdown', stopOutsideStage, true);
       window.removeEventListener('keydown', stopOutsideStage, true);
     };
-  }, [commitView, clearInkGesture, coastSpeed]);
+  }, [commitView, clearInkGesture, coastSpeed, suspended]);
   useEffect(() => {
     setSelection([]);
     setLasso([]);
@@ -687,6 +708,7 @@ export default function Stage({
     return () => clearPdfSelection(stage);
   }, [selectingText, page.id]);
   useEffect(() => {
+    if (suspended) return;
     const remember = (id: number) => {
       const ids = knownPencilIds.current;
       ids.delete(id);
@@ -722,12 +744,13 @@ export default function Stage({
       for (const type of pointerEvents) document.removeEventListener(type, pointer, true);
       for (const type of touchEvents) document.removeEventListener(type, touch, true);
     };
-  }, []);
+  }, [suspended]);
   useEffect(() => {
     const stage = viewport.current;
-    if (stage && pencilDiagnostics) return pencilDiagnostics.attach(stage);
-  }, [pencilDiagnostics]);
+    if (!suspended && stage && pencilDiagnostics) return pencilDiagnostics.attach(stage);
+  }, [pencilDiagnostics, suspended]);
   useEffect(() => {
+    if (suspended) return;
     let cancelled = false;
     const abort = new AbortController();
     if (pdfCanvas.current?.dataset.page !== page.id) setLoading(true);
@@ -743,11 +766,12 @@ export default function Stage({
         target.getContext('2d')!.drawImage(temp, 0, 0);
         target.dataset.page = page.id;
         setLoading(false);
+        onMediaReady?.();
       })
       .catch((e) => {
         if (!cancelled) {
           setLoading(false);
-          onError(`PDF表示: ${(e as Error).message}`);
+          onError(`${mediaFocus ? '拡大表示' : 'PDF表示'}: ${(e as Error).message}`);
         }
       })
       .finally(() => {
@@ -760,15 +784,21 @@ export default function Stage({
   }, [
     page.id,
     page.assetId,
+    page.image?.assetId,
+    page.image?.mimeType,
     page.sourcePage,
     page.paper,
     page.width,
     page.height,
     rasterScale,
     onError,
+    onMediaReady,
+    mediaFocus,
+    suspended,
     pdfBusy,
   ]);
   useEffect(() => {
+    if (suspended) return;
     let frame: number;
     let wasVisible = false;
     const canvas = laserCanvas.current!;
@@ -800,7 +830,7 @@ export default function Stage({
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, [page.width, page.height, fit, size, trail, laserWidth, view]);
+  }, [page.width, page.height, fit, size, trail, laserWidth, view, suspended]);
   const point = (
     e: {
       clientX: number;
@@ -980,6 +1010,7 @@ export default function Stage({
   const selectionKeys = useRef<(event: KeyboardEvent) => void>(() => {});
   selectionKeys.current = (e) => {
     if (
+      suspended ||
       tool !== 'select' ||
       gesture.current ||
       e.defaultPrevented ||
@@ -1023,6 +1054,7 @@ export default function Stage({
   };
   const turnBySwipe = (dx: number, dy: number) => {
     if (
+      mediaFocus ||
       stack.active ||
       Math.abs(dx) < Math.min(70, Math.max(40, size.w * 0.08)) ||
       Math.abs(dx) <= Math.abs(dy) * 1.4
@@ -1121,6 +1153,12 @@ export default function Stage({
       else if (selectedTool === 'eraser') kind = 'erase';
       else if (selectedTool === 'laser') kind = 'laser';
     }
+    if (
+      mediaFocus &&
+      kind === 'draw' &&
+      (p.x < 0 || p.x > page.width || p.y < 0 || p.y > page.height)
+    )
+      return;
     if (kind === 'pan' && (tool !== 'select' || e.pointerType !== 'touch')) beginView();
     showEraser(e);
     gesture.current = {
@@ -1634,6 +1672,7 @@ export default function Stage({
           key={`media:${key}`}
           placement={placement}
           page={owner}
+          deferInk={suspended}
           selected={selectedMedia === key}
           controls={videoControls}
           scale={scale}
@@ -1643,15 +1682,19 @@ export default function Stage({
             setSelectedVideo(null);
             setSelectedMedia((current) => (current === key ? null : key));
           }}
-          onOpen={() => {
+          onOpen={(anchor, thumbnail) => {
             setSelectedMedia(null);
             setPlayingVideo(null);
-            onOpenMedia(placement);
+            onOpenMedia(owner.id, placement, anchor, thumbnail);
           }}
           onChange={(next) =>
             onChange(owner.id, (prev) => ({
               ...prev,
-              media: prev.media?.map((item) => (item.id === placement.id ? next : item)),
+              media: prev.media?.map((item) =>
+                item.id === placement.id
+                  ? { ...item, x: next.x, y: next.y, width: next.width, height: next.height }
+                  : item,
+              ),
             }))
           }
           onDelete={() => {
@@ -1746,6 +1789,7 @@ export default function Stage({
       className={`stage tool-${tool}`}
       ref={viewport}
       data-testid="stage"
+      data-media-focus={mediaFocus ? '' : undefined}
       onPointerDownCapture={(e) => {
         const target = e.target as Element;
         const wasCoasting = coastSpeed.current > 0;

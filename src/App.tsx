@@ -46,7 +46,16 @@ import {
   ArrowUpRight,
   CircleAlert,
 } from 'lucide-react';
-import type { MediaPlacement, Page, PaperPattern, PenKind, Project, Stroke, Tool } from './model';
+import type {
+  MediaInk,
+  MediaPlacement,
+  Page,
+  PaperPattern,
+  PenKind,
+  Project,
+  Stroke,
+  Tool,
+} from './model';
 import {
   blankPage,
   clamp,
@@ -70,7 +79,8 @@ import {
   setProjectTags,
 } from './storage';
 import { initialMediaRect, type MediaSource } from './media-files';
-import { MediaInsertForm, MediaViewer } from './MediaDialogs';
+import { MediaInsertForm } from './MediaDialogs';
+import MediaFocus, { type MediaFocusOrigin } from './MediaFocus';
 import { matchesTag, ProjectTagForm, TagFilter } from './ProjectTags';
 import { PdfShare } from './PdfShare';
 import { demoFile, exportPdf, importPdf, releasePdfs, renderPage } from './pdf';
@@ -123,13 +133,11 @@ function Modal({
   title,
   children,
   onClose,
-  className,
   closeDisabled = false,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
-  className?: string;
   closeDisabled?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -140,7 +148,6 @@ function Modal({
   return (
     <dialog
       ref={ref}
-      className={className}
       aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
@@ -273,7 +280,6 @@ type Dialog =
   | { kind: 'sharePdf'; file: File }
   | { kind: 'video' }
   | { kind: 'insertMedia'; pageId: string }
-  | { kind: 'viewMedia'; media: MediaPlacement }
   | { kind: 'help' }
   | null;
 export default function App() {
@@ -446,10 +452,23 @@ export default function App() {
   const [videoUrl, setVideoUrl] = useState(''),
     [videoError, setVideoError] = useState('');
   const [mediaSaving, setMediaSaving] = useState(false);
+  const [mediaOrigin, setMediaOrigin] = useState<MediaFocusOrigin | null>(null);
   const openMedia = useCallback(
-    (media: MediaPlacement) => setDialog({ kind: 'viewMedia', media }),
+    (pageId: string, media: MediaPlacement, anchor: HTMLElement, thumbnail: string) =>
+      setMediaOrigin({
+        pageId,
+        mediaId: media.id,
+        anchor,
+        thumbnail,
+        rect: anchor.getBoundingClientRect(),
+      }),
     [],
   );
+  const focusedMedia =
+    mediaOrigin &&
+    project?.pages
+      .find((item) => item.id === mediaOrigin.pageId)
+      ?.media?.find((item) => item.id === mediaOrigin.mediaId);
   const input = useRef<HTMLInputElement>(null),
     backupInput = useRef<HTMLInputElement>(null),
     append = useRef(false),
@@ -500,6 +519,10 @@ export default function App() {
       await persist(current.current);
     }
   }, [persist]);
+  const closeMedia = useCallback(() => {
+    setMediaOrigin(null);
+    void flush().catch(() => {});
+  }, [flush]);
   useEffect(() => {
     void listProjects()
       .then((items) => {
@@ -639,6 +662,29 @@ export default function App() {
     },
     [rememberEdit, replacePage],
   );
+  const changeMediaInk = useCallback(
+    (pageId: string, mediaId: string, ink: MediaInk) => {
+      const base = current.current;
+      const owner = base?.pages.find((item) => item.id === pageId);
+      if (!base || !owner?.media?.some((item) => item.id === mediaId)) return;
+      const applyInk = (page: Page) =>
+        page.media?.some((item) => item.id === mediaId)
+          ? {
+              ...page,
+              media: page.media.map((item) => (item.id === mediaId ? { ...item, ink } : item)),
+            }
+          : page;
+      const ownerHistory = history.current.get(pageId);
+      if (ownerHistory) {
+        // Placement and page edits have their own undo history, independent of attachment ink.
+        ownerHistory.undo = ownerHistory.undo.map(applyInk);
+        ownerHistory.redo = ownerHistory.redo.map(applyInk);
+      }
+      setSaved(false);
+      replacePage(base, applyInk(owner));
+    },
+    [replacePage],
+  );
   const navigate = useCallback((delta: number) => {
     setRestoreLocation(null);
     setSaved(false);
@@ -672,7 +718,12 @@ export default function App() {
   );
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input,textarea,select,dialog') || busy || dialog)
+      if (
+        (e.target as HTMLElement).closest('input,textarea,select,dialog') ||
+        busy ||
+        dialog ||
+        focusedMedia
+      )
         return;
       if (e.key === 'Escape') {
         if (fullscreen) exitFullscreen();
@@ -702,7 +753,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [undoRedo, navigate, busy, dialog, fullscreen, exitFullscreen]);
+  }, [undoRedo, navigate, busy, dialog, focusedMedia, fullscreen, exitFullscreen]);
   useEffect(() => {
     if (!fullscreen) setDocumentTools(false);
   }, [fullscreen]);
@@ -737,6 +788,7 @@ export default function App() {
     setSaved(true);
     setSaveIssue('');
     setProject(p);
+    setMediaOrigin(null);
     setReturnViews([]);
     setRestoreLocation(null);
     history.current.clear();
@@ -787,6 +839,7 @@ export default function App() {
         /* Optional last-opened preference. */
       }
       setProject(null);
+      setMediaOrigin(null);
       setReturnViews([]);
       setRestoreLocation(null);
       exitFullscreen();
@@ -1328,7 +1381,12 @@ export default function App() {
       ) : (
         <>
           {(!fullscreen || documentTools) && (
-            <header className="editor-header" id="document-tools" data-ink-controls="">
+            <header
+              className="editor-header"
+              id="document-tools"
+              data-ink-controls=""
+              inert={!!focusedMedia}
+            >
               <IconButton label="ライブラリに戻る" onClick={returnLibrary}>
                 <ArrowLeft size={21} />
               </IconButton>
@@ -1403,7 +1461,7 @@ export default function App() {
               </div>
             </header>
           )}
-          <div className="toolbar" data-ink-controls="">
+          <div className="toolbar" data-ink-controls="" inert={!!focusedMedia}>
             <div className="tool-group">
               {tools.map((t) => (
                 <button
@@ -1777,7 +1835,7 @@ export default function App() {
               {fullscreen ? <Minimize size={19} /> : <Maximize size={19} />}
             </IconButton>
           </div>
-          <div className="editor-body">
+          <div className="editor-body" inert={!!focusedMedia}>
             {showSidebar && (
               <aside className="page-sidebar" data-ink-controls="">
                 <div className="sidebar-heading">
@@ -1875,6 +1933,7 @@ export default function App() {
                   onCopyInk={setInkClipboard}
                   onInsertPdfVideo={insertVideoOnPage}
                   onOpenMedia={openMedia}
+                  suspended={!!focusedMedia}
                   onChange={changePage}
                   onNavigate={navigate}
                   onError={setError}
@@ -1927,7 +1986,7 @@ export default function App() {
             </div>
           </div>
           {preferences.showFooter && (
-            <footer className="editor-footer" data-ink-controls="">
+            <footer className="editor-footer" data-ink-controls="" inert={!!focusedMedia}>
               <span className="footer-tool">
                 <span className="live-dot" />{' '}
                 {tool === 'text' ? '本文選択' : `${tools.find((t) => t.id === tool)?.label}ツール`}
@@ -2051,14 +2110,26 @@ export default function App() {
           />
         </Modal>
       )}
-      {dialog?.kind === 'viewMedia' && (
-        <Modal
-          title={dialog.media.name}
-          className="media-view-dialog"
-          onClose={() => setDialog(null)}
-        >
-          <MediaViewer media={dialog.media} onClose={() => setDialog(null)} />
-        </Modal>
+      {focusedMedia && mediaOrigin && (
+        <MediaFocus
+          key={focusedMedia.id}
+          media={focusedMedia}
+          origin={mediaOrigin}
+          preferences={preferences}
+          penColor={
+            typeof colorChoices.pen === 'number'
+              ? preferences.presets[colorChoices.pen]
+              : colorChoices.pen
+          }
+          highlighterColor={
+            typeof colorChoices.highlighter === 'number'
+              ? preferences.highlighterPresets[colorChoices.highlighter]
+              : colorChoices.highlighter
+          }
+          inkPriority={inkPriority}
+          onInkChange={changeMediaInk}
+          onClose={closeMedia}
+        />
       )}
       {tagging && (
         <Modal title="科目・年度を編集" onClose={() => setDialog(null)}>
@@ -2184,7 +2255,7 @@ export default function App() {
             </p>
             <h3>画像・PDF・動画を配置する</h3>
             <p>
-              「ページを挿入」から「画像・PDFページを配置」を選ぶと、今の用紙の上にサムネイルを置けます。サムネイルを押すと拡大でき、「元のページに戻る」で続きを表示します。サムネイル横の「…」で配置を変更できます。
+              「ページを挿入」から「画像・PDFページを配置」を選ぶと、今の用紙の上にサムネイルを置けます。タップすると画面いっぱいに拡大し、Pencilで書いた内容はその画像・PDFページに保存されます。「元のページに戻る」で前の表示に戻ります。「…」を押すと移動のつまみとサイズ変更のハンドルが出ます。
             </p>
             <p>
               「移動」または「本文選択」でPDF内のYouTubeリンクを押し、「YouTube動画を挿入」を選ぶと、そのページに動画を追加できます。「ペン」を選んでいるときも、指でリンクを短くタップすると挿入ボタンが出ます。URLをコピーして「動画を挿入」の入力欄に貼り付ける方法も使えます。

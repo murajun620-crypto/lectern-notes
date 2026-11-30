@@ -10,12 +10,12 @@ export function pageFit(page: Page, size: Size, fitWidth: boolean, verticalInset
 }
 
 export function pageContentBounds(page: Page) {
-  return page.videos.reduce(
-    (bounds, video) => ({
-      left: Math.min(bounds.left, video.x),
-      right: Math.max(bounds.right, video.x + video.width),
-      top: Math.min(bounds.top, video.y),
-      bottom: Math.max(bounds.bottom, video.y + video.height),
+  return [...page.videos, ...(page.media ?? [])].reduce(
+    (bounds, item) => ({
+      left: Math.min(bounds.left, item.x),
+      right: Math.max(bounds.right, item.x + item.width),
+      top: Math.min(bounds.top, item.y),
+      bottom: Math.max(bounds.bottom, item.y + item.height),
     }),
     { left: 0, right: page.width, top: 0, bottom: page.height },
   );

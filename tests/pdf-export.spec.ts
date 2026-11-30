@@ -241,7 +241,7 @@ test('PDF download preserves fine source detail, native JPEGs and aligned ink an
   }
 });
 
-test('the downloaded PDF includes placed images and the selected vector PDF page', async ({
+test('the downloaded PDF includes placed images, the selected vector PDF page, and their ink', async ({
   page,
 }) => {
   await page.goto('/');
@@ -301,6 +301,22 @@ test('the downloaded PDF includes placed images and the selected vector PDF page
             y: 8,
             width: 36,
             height: 18,
+            ink: {
+              width: 72,
+              height: 36,
+              strokes: [
+                {
+                  id: 'photo-ink',
+                  tool: 'pen',
+                  color: '#008800',
+                  width: 4,
+                  points: [
+                    { x: -20, y: 12, p: 0.5 },
+                    { x: 100, y: 12, p: 0.5 },
+                  ],
+                },
+              ],
+            },
           },
           {
             id: 'insert-jpeg',
@@ -323,6 +339,23 @@ test('the downloaded PDF includes placed images and the selected vector PDF page
             y: 20,
             width: 80,
             height: 120,
+            ink: {
+              width: 160,
+              height: 240,
+              strokes: [
+                {
+                  id: 'slide-ink',
+                  tool: 'pen',
+                  color: '#880088',
+                  width: 6,
+                  points: [
+                    { x: 40, y: 86, p: 0.5 },
+                    { x: 100, y: 86, p: 0.5 },
+                  ],
+                  erasures: [{ id: 'cut', width: 12, points: [{ x: 60, y: 86, p: 0.5 }] }],
+                },
+              ],
+            },
           },
         ],
       },
@@ -381,7 +414,11 @@ test('the downloaded PDF includes placed images and the selected vector PDF page
         [...surface.context.getImageData(x * 2, y * 2, 1, 1).data].slice(0, 3);
       expect(pixel(5, 17)).toEqual([0, 91, 255]);
       expect(pixel(23, 17)).toEqual([255, 0, 0]);
+      expect(pixel(11, 14)).toEqual([0, 136, 0]);
+      expect(pixel(33, 14)).toEqual([255, 255, 255]);
       expect(pixel(94, 34)).toEqual([0, 255, 0]);
+      expect(pixel(101, 63)).toEqual([136, 0, 136]);
+      expect(pixel(108, 63)).toEqual([255, 255, 255]);
       expect(pixel(125, 34)).toEqual([255, 255, 255]);
       expect(pixel(145 - 1, 28)).toEqual([255, 255, 255]);
     } finally {

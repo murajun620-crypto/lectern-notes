@@ -170,14 +170,6 @@ export async function mediaPdfImage(page: PDFPageProxy, maxEdge: number, signal?
   }
 }
 
-export async function mediaPreview(placement: MediaPlacement, signal?: AbortSignal) {
-  if (placement.kind === 'image') {
-    return new Blob([await getAsset(placement.assetId)], { type: placement.mimeType });
-  }
-  const page = await (await getPdf(placement.assetId)).getPage(placement.sourcePage);
-  return mediaPdfImage(page, 3200, signal);
-}
-
 export function mediaThumbnail(placement: MediaPlacement): Promise<Blob> {
   const key = `${placement.assetId}:${placement.kind === 'pdf' ? placement.sourcePage : 0}`;
   const cached = thumbnails.get(key);
@@ -187,7 +179,7 @@ export function mediaThumbnail(placement: MediaPlacement): Promise<Blob> {
       const page = await (await getPdf(placement.assetId)).getPage(placement.sourcePage);
       return mediaPdfImage(page, 560);
     }
-    const blob = await mediaPreview(placement);
+    const blob = new Blob([await getAsset(placement.assetId)], { type: placement.mimeType });
     return withImage(blob, async (image) => {
       const canvas = imageCanvas(image, 560);
       try {

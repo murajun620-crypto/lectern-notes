@@ -1,5 +1,19 @@
-import { drawObject, type PDFPage } from 'pdf-lib';
-import { graphiteGrain, graphitePixelSize, strokeBounds, traceInkPath, type Stroke } from './model';
+import {
+  concatTransformationMatrix,
+  drawObject,
+  popGraphicsState,
+  pushGraphicsState,
+  type PDFPage,
+} from 'pdf-lib';
+import {
+  graphiteGrain,
+  graphitePixelSize,
+  strokeBounds,
+  traceInkPath,
+  type MediaInk,
+  type MediaPlacement,
+  type Stroke,
+} from './model';
 
 // Fractional PDF points without scientific notation, which PDF operands do not allow.
 const pt = (n: number) => String(Math.round(n * 10000) / 10000);
@@ -79,7 +93,7 @@ function clipErasures(content: string[], stroke: Stroke, pageRect: string) {
 }
 
 // The pencil uses the same repeating alpha tile as the screen, inside a vector outline.
-function graphitePattern(page: PDFPage, color: number) {
+function graphitePattern(page: PDFPage, color: number, height: number) {
   const ctx = page.doc.context;
   const image = { Type: 'XObject', Subtype: 'Image', Width: 32, Height: 32, BitsPerComponent: 8 };
   const mask = ctx.register(
@@ -103,17 +117,21 @@ function graphitePattern(page: PDFPage, color: number) {
       BBox: [0, 0, 32, 32],
       XStep: 32,
       YStep: 32,
-      Matrix: [graphitePixelSize, 0, 0, -graphitePixelSize, 0, page.getHeight()],
+      Matrix: [graphitePixelSize, 0, 0, -graphitePixelSize, 0, height],
       Resources: { XObject: { Grain: tile } },
     }),
   );
 }
 
-export function drawPdfInk(page: PDFPage, strokes: Stroke[]) {
+export function drawPdfInk(
+  page: PDFPage,
+  strokes: Stroke[],
+  placement?: Pick<MediaPlacement, 'x' | 'y' | 'width' | 'height'> & { ink: MediaInk },
+) {
   if (!strokes.length) return;
   const { context } = page.doc;
-  const { width, height } = page.getSize();
-  const content = [`q 1 0 0 -1 0 ${pt(page.getHeight())} cm`];
+  const { width, height } = placement?.ink ?? page.getSize();
+  const content = [`q 1 0 0 -1 0 ${pt(height)} cm`];
   const patterns: Record<string, ReturnType<typeof graphitePattern>> = {};
   const pageRect = `0 0 ${pt(width)} ${pt(height)} re`;
   for (const stroke of strokes) {
@@ -133,7 +151,7 @@ export function drawPdfInk(page: PDFPage, strokes: Stroke[]) {
     } else {
       if (stroke.penKind === 'pencil') {
         const name = `Graphite${color}`;
-        patterns[name] ??= graphitePattern(page, color);
+        patterns[name] ??= graphitePattern(page, color, height);
         content.push(stroke.polygon ? `/Pattern CS /${name} SCN` : `/Pattern cs /${name} scn`);
       } else content.push(`${components} ${stroke.polygon ? 'RG' : 'rg'}`);
       if (stroke.polygon) content.push(`${pt(stroke.width)} w 1 j`);
@@ -150,5 +168,21 @@ export function drawPdfInk(page: PDFPage, strokes: Stroke[]) {
       Resources: { ExtGState: { Highlight: { Type: 'ExtGState', CA: 0.3 } }, Pattern: patterns },
     }),
   );
-  page.pushOperators(drawObject(page.node.newXObject('Handwriting', form)));
+  const object = drawObject(page.node.newXObject('Handwriting', form));
+  if (placement) {
+    // The form's BBox clips strokes to the source before the whole layer is placed.
+    page.pushOperators(
+      pushGraphicsState(),
+      concatTransformationMatrix(
+        placement.width / width,
+        0,
+        0,
+        placement.height / height,
+        placement.x,
+        page.getHeight() - placement.y - placement.height,
+      ),
+      object,
+      popGraphicsState(),
+    );
+  } else page.pushOperators(object);
 }

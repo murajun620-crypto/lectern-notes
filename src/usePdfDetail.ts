@@ -97,6 +97,7 @@ export function usePdfDetail({
   isBusy,
   liveBusy,
   showDetail,
+  suspended = false,
 }: {
   page: Page;
   fit: number;
@@ -109,6 +110,7 @@ export function usePdfDetail({
   isBusy: () => boolean;
   liveBusy: () => boolean;
   showDetail: (canvas: HTMLCanvasElement, sample: PageView) => void;
+  suspended?: boolean;
 }) {
   const cache = useRef(new Map<string, Detail>());
   const live = useRef<{
@@ -118,6 +120,8 @@ export function usePdfDetail({
     request?: AbortController;
   }>({});
   const { id, assetId, sourcePage, width, height, paper } = page;
+  const imageAssetId = page.image?.assetId;
+  const imageType = page.image?.mimeType;
   const clearLive = useCallback(() => {
     clearTimeout(live.current.timer);
     live.current.request?.abort();
@@ -130,8 +134,17 @@ export function usePdfDetail({
       shouldPause: () => boolean,
       canPublish: () => boolean,
     ) => {
-      if (!assetId && !paper) return;
-      const source = { id, assetId, sourcePage, width, height, paper };
+      if (!assetId && !paper && !imageAssetId) return;
+      const source = {
+        id,
+        assetId,
+        sourcePage,
+        width,
+        height,
+        paper,
+        image:
+          imageAssetId && imageType ? { assetId: imageAssetId, mimeType: imageType } : undefined,
+      };
       const plan = detailPlan(source, fit, size, sample, baseScale, cache.current.get(id));
       if (!plan) return;
       const { box, canvasWidth, canvasHeight, density, displayScale, scale, originX, originY } =
@@ -184,10 +197,25 @@ export function usePdfDetail({
         if (!published) canvas.width = canvas.height = 1;
       }
     },
-    [id, assetId, sourcePage, width, height, paper, fit, size, baseScale, view, showDetail],
+    [
+      id,
+      assetId,
+      sourcePage,
+      width,
+      height,
+      paper,
+      imageAssetId,
+      imageType,
+      fit,
+      size,
+      baseScale,
+      view,
+      showDetail,
+    ],
   );
 
   useEffect(() => {
+    if (suspended) return;
     const request = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const start = () => {
@@ -204,11 +232,16 @@ export function usePdfDetail({
       request.abort();
       clearLive();
     };
-  }, [zoom, pan, paint, isBusy, interacting, clearLive]);
+  }, [zoom, pan, paint, isBusy, interacting, clearLive, suspended]);
 
   const observeZoom = (target: PageView) => {
     const state = live.current;
-    if ((!assetId && !paper) || !interacting.current || target.zoom < zoom * 1.4) {
+    if (
+      suspended ||
+      (!assetId && !paper && !imageAssetId) ||
+      !interacting.current ||
+      target.zoom < zoom * 1.4
+    ) {
       if (state.target) clearLive();
       return;
     }

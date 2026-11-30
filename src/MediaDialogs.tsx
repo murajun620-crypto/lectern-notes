@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { ArrowLeft, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
-import type { MediaPlacement } from './model';
+import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import {
   isMediaPdf,
   mediaFileTypes,
   mediaPdfImage,
-  mediaPreview,
   openMediaPdf,
   readMediaImage,
   readMediaPdfPage,
@@ -231,21 +229,5 @@ function PdfChoicePreview({
     <div className="media-choice-preview">
       <PreviewImage load={load} name={`PDFの${pageNumber}ページ目`} />
     </div>
-  );
-}
-
-export function MediaViewer({ media, onClose }: { media: MediaPlacement; onClose: () => void }) {
-  const load = useCallback((signal: AbortSignal) => mediaPreview(media, signal), [media]);
-  return (
-    <>
-      <div className="media-view-figure">
-        <PreviewImage load={load} name={media.name} />
-      </div>
-      <div className="modal-actions">
-        <button type="button" className="secondary" onClick={onClose}>
-          <ArrowLeft size={18} /> 元のページに戻る
-        </button>
-      </div>
-    </>
   );
 }

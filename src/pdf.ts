@@ -10,6 +10,28 @@ import { createPdfMediaPainter } from './pdf-media';
 import { drawPaperPattern, drawPdfPaperPattern } from './paper-pattern';
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const documents = new Map<string, Promise<pdfjs.PDFDocumentProxy>>();
+let decodedImage: { assetId: string; load: Promise<HTMLImageElement> } | undefined;
+
+function getPageImage({ assetId, mimeType }: NonNullable<Page['image']>) {
+  if (decodedImage?.assetId === assetId) return decodedImage.load;
+  const load = getAsset(assetId).then(async (bytes) => {
+    const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      return image;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  });
+  decodedImage = { assetId, load };
+  void load.catch(() => {
+    if (decodedImage?.load === load) decodedImage = undefined;
+  });
+  return load;
+}
+
 export async function getPdf(id: string) {
   if (!documents.has(id))
     documents.set(
@@ -35,6 +57,7 @@ export async function getPdf(id: string) {
 export function releasePdfs() {
   for (const promise of documents.values()) void promise.then((d) => d.destroy()).catch(() => {});
   documents.clear();
+  decodedImage = undefined;
 }
 export async function importPdf(file: File) {
   if (file.size > 300 * 1024 * 1024) throw new Error('PDFは300 MB以下にしてください。');
@@ -68,7 +91,7 @@ export async function importPdf(file: File) {
   }
 }
 export async function renderPage(
-  page: Pick<Page, 'assetId' | 'sourcePage' | 'width' | 'height' | 'paper'>,
+  page: Pick<Page, 'assetId' | 'sourcePage' | 'width' | 'height' | 'paper' | 'image'>,
   canvas: HTMLCanvasElement,
   scale: number,
   signal?: AbortSignal,
@@ -80,7 +103,18 @@ export async function renderPage(
   const ctx = canvas.getContext('2d')!;
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  if (page.assetId) {
+  if (page.image) {
+    const image = await getPageImage(page.image);
+    signal?.throwIfAborted();
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      image,
+      region?.offsetX ?? 0,
+      region?.offsetY ?? 0,
+      page.width * scale,
+      page.height * scale,
+    );
+  } else if (page.assetId) {
     const pdfPage = await (await getPdf(page.assetId)).getPage(page.sourcePage!);
     signal?.throwIfAborted();
     const task = pdfPage.render({

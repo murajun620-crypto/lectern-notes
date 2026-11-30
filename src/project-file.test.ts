@@ -51,6 +51,19 @@ describe('editable Lectern project files', () => {
     kind: 'image',
     mimeType: 'image/png',
     name: '写真.png',
+    ink: {
+      width: 800,
+      height: 400,
+      strokes: [
+        {
+          id: 'image-ink',
+          tool: 'pen',
+          color: '#fc1234',
+          width: 3,
+          points: [{ x: 420, y: 180, p: 0.5 }],
+        },
+      ],
+    },
   };
   const pdfPlacement: MediaPlacement = {
     ...bounds,
@@ -113,7 +126,7 @@ describe('editable Lectern project files', () => {
     expect(assets.get('original')).toBe(original);
   });
 
-  it('reopens images and embedded PDF pages from a project file on a new device', async () => {
+  it('reopens images, their ink, and embedded PDF pages from a project file on a new device', async () => {
     project.pages[0].media = [imagePlacement, pdfPlacement];
     assets.set(imagePlacement.assetId, image);
     assets.set(pdfPlacement.assetId, clip);
