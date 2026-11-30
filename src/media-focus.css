@@ -32,6 +32,28 @@
 .media-focus-back:disabled {
   visibility: hidden;
 }
+.media-focus-pages {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  background: #fff;
+  color: var(--green);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 2px 6px #13262119;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.media-focus-pages button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
 .media-focus-viewport {
   position: absolute;
   inset: 0;
@@ -77,4 +99,12 @@
   background: #412721;
   color: #fff;
   border-radius: 6px;
+}
+.media-focus-status {
+  position: absolute;
+  inset: 50% 0 auto;
+  margin: 0;
+  text-align: center;
+  color: var(--green);
+  pointer-events: none;
 }

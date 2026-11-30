@@ -1,8 +1,8 @@
 import { openDB } from 'idb';
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 import JSZip from 'jszip';
-import { isPenKind, uid } from './model';
-import type { MediaPlacement, Project, Page } from './model';
+import { isPenKind, maxPdfPages, uid } from './model';
+import type { MediaInk, MediaPlacement, Project, Page } from './model';
 import { videoPlacementBounds } from './video-layout';
 let connection: ReturnType<typeof openDB> | undefined;
 function db() {
@@ -302,6 +302,37 @@ function validateStrokes(strokes: Page['strokes']) {
     }
   }
 }
+
+function validateMediaInk(ink: MediaInk) {
+  if (!ink || !finite(ink.width, 0.001, 20000) || !finite(ink.height, 0.001, 20000)) return fail();
+  validateStrokes(ink.strokes);
+}
+
+function validateMediaPages(item: MediaPlacement) {
+  if (item.kind === 'image') {
+    if ('pageCount' in item || 'pageInks' in item) fail();
+    return;
+  }
+  const count = item.pageCount === undefined ? 1 : item.pageCount;
+  if (!finite(count, 1, maxPdfPages) || !Number.isInteger(count)) return fail();
+  const lastPage = item.sourcePage + count - 1;
+  if (!sourcePageNumber(lastPage)) return fail();
+  if (item.pageInks === undefined) return;
+  if (!item.pageInks || typeof item.pageInks !== 'object' || Array.isArray(item.pageInks))
+    return fail();
+  for (const [key, ink] of Object.entries(item.pageInks)) {
+    const page = Number(key);
+    if (
+      !sourcePageNumber(page) ||
+      String(page) !== key ||
+      page <= item.sourcePage ||
+      page > lastPage
+    )
+      return fail();
+    validateMediaInk(ink);
+  }
+}
+
 export function validateProject(p: unknown): asserts p is Project {
   if (!p || typeof p !== 'object') return fail();
   const q = p as Project;
@@ -315,7 +346,7 @@ export function validateProject(p: unknown): asserts p is Project {
       (typeof q.academicYear !== 'string' || !/^\d{4}$/.test(q.academicYear))) ||
     !Array.isArray(q.pages) ||
     !q.pages.length ||
-    q.pages.length > 2000
+    q.pages.length > maxPdfPages
   )
     return fail();
   if (!finite(q.currentPage, 0, q.pages.length - 1) || !Number.isInteger(q.currentPage))
@@ -384,12 +415,8 @@ export function validateProject(p: unknown): asserts p is Project {
             : item.kind !== 'pdf' || !sourcePageNumber(item.sourcePage))
         )
           return fail();
-        if (item.ink !== undefined) {
-          const ink = item.ink;
-          if (!ink || !finite(ink.width, 0.001, 20000) || !finite(ink.height, 0.001, 20000))
-            return fail();
-          validateStrokes(ink.strokes);
-        }
+        if (item.ink !== undefined) validateMediaInk(item.ink);
+        validateMediaPages(item);
         mediaIds.add(item.id);
       }
     }

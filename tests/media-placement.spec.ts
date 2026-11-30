@@ -16,6 +16,16 @@ async function openMediaPicker(page: Page) {
   return page.getByRole('dialog', { name: '画像・PDFページを配置', exact: true });
 }
 
+async function choosePdf(picker: Locator, sizes: Array<[number, number]>) {
+  const document = await PDFDocument.create();
+  sizes.forEach((size, index) => document.addPage(size).drawText(`Attachment page ${index + 1}`));
+  await picker.getByLabel('画像またはPDF', { exact: true }).setInputFiles({
+    name: '素材.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from(await document.save()),
+  });
+}
+
 async function storedProject(page: Page) {
   return page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -73,14 +83,18 @@ function stageBackground(locator: Locator) {
   });
 }
 
-async function swipeFinger(stage: Locator, dy: number, input: 'pointer' | 'touch') {
+async function swipeFinger(
+  stage: Locator,
+  delta: { x: number; y: number },
+  input: 'pointer' | 'touch',
+) {
   await stage.evaluate(
-    (element: HTMLElement, { dy, input }) => {
+    (element: HTMLElement, { delta, input }) => {
       const box = element.getBoundingClientRect();
       const x = box.x + box.width / 2;
       const y = box.y + box.height * 0.4;
-      const send = (phase: 'start' | 'move' | 'end', offset: number) => {
-        const contact = { clientX: x, clientY: y + offset };
+      const send = (phase: 'start' | 'move' | 'end', fraction: number) => {
+        const contact = { clientX: x + delta.x * fraction, clientY: y + delta.y * fraction };
         if (input === 'pointer') {
           const name =
             phase === 'start' ? 'pointerdown' : phase === 'end' ? 'pointerup' : 'pointermove';
@@ -110,14 +124,14 @@ async function swipeFinger(stage: Locator, dy: number, input: 'pointer' | 'touch
       element.setPointerCapture = () => {};
       try {
         send('start', 0);
-        send('move', dy / 2);
-        send('move', dy);
-        send('end', dy);
+        send('move', 0.5);
+        send('move', 1);
+        send('end', 1);
       } finally {
         element.setPointerCapture = capture;
       }
     },
-    { dy, input },
+    { delta, input },
   );
 }
 
@@ -284,7 +298,7 @@ test('a PNG zooms directly from its thumbnail and keeps Pencil notes through ret
   expect(ink.strokes[0].points[0].y / ink.height).toBeCloseTo(0.56, 2);
 
   const back = focus.getByRole('button', { name: '元のページに戻る', exact: true });
-  await swipeFinger(focusStage, 135, 'pointer');
+  await swipeFinger(focusStage, { x: 0, y: 135 }, 'pointer');
   await expect(focus).toHaveAttribute('data-phase', 'closing');
   const contraction = await finishZoomAnimation(focus);
   expect(contraction.first.width).toBeGreaterThan(contraction.middle.width);
@@ -346,16 +360,13 @@ test('a selected landscape PDF page keeps its Pencil notes separate in both lect
   await openSample(page);
   await page.getByRole('button', { name: '次のページ', exact: true }).click();
   await expect(page.getByLabel('ページ番号')).toHaveValue('2');
-  const document = await PDFDocument.create();
-  document.addPage([400, 600]).drawText('Portrait first page');
-  document.addPage([600, 300]).drawText('Landscape second page');
   const picker = await openMediaPicker(page);
-  await picker.getByLabel('画像またはPDF', { exact: true }).setInputFiles({
-    name: '素材.pdf',
-    mimeType: 'application/pdf',
-    buffer: Buffer.from(await document.save()),
-  });
-  await picker.getByLabel('挿入するページ', { exact: true }).fill('2');
+  await choosePdf(picker, [
+    [400, 600],
+    [600, 300],
+  ]);
+  await picker.getByRole('checkbox', { name: '1ページ目', exact: true }).uncheck();
+  await picker.getByRole('checkbox', { name: '2ページ目', exact: true }).check();
   await picker.getByRole('button', { name: 'このページに配置', exact: true }).click();
   const card = page.locator('.stack-video-board').getByTestId('media-box');
   const thumbnail = card.locator('img');
@@ -395,14 +406,14 @@ test('a selected landscape PDF page keeps its Pencil notes separate in both lect
     .poll(async () => (await paper.boundingBox())!.width)
     .toBeGreaterThan(fitted.width * 2);
   const zoomed = (await paper.boundingBox())!;
-  await swipeFinger(focusStage, 135, 'touch');
+  await swipeFinger(focusStage, { x: 0, y: 135 }, 'touch');
   await expect(focus).toHaveAttribute('data-phase', 'open');
   await expect.poll(async () => (await paper.boundingBox())!.y).toBeGreaterThan(zoomed.y + 50);
   await focusStage.dispatchEvent('wheel', { ...center, deltaY: 600, ctrlKey: true });
   await expect.poll(async () => (await paper.boundingBox())!.width).toBeCloseTo(fitted.width, 0);
-  await swipeFinger(focusStage, -135, 'touch');
+  await swipeFinger(focusStage, { x: 0, y: -135 }, 'touch');
   await expect(focus).toHaveAttribute('data-phase', 'open');
-  await swipeFinger(focusStage, 135, 'touch');
+  await swipeFinger(focusStage, { x: 0, y: 135 }, 'touch');
   await expect(focus).toHaveCount(0);
   await expect(page.getByLabel('ページ番号')).toHaveValue('2');
   await expect(pen.swatch).toHaveAttribute('aria-pressed', 'true');
@@ -427,4 +438,140 @@ test('a selected landscape PDF page keeps its Pencil notes separate in both lect
   await singleCard.getByRole('button', { name: 'PDFページを拡大', exact: true }).tap();
   await expectFocusReady(page);
   await expectFocusedInk(focus);
+});
+
+test('selected nonadjacent PDF pages turn in source order and keep separate Pencil notes', async ({
+  page,
+}) => {
+  await openSample(page);
+  await page.getByRole('button', { name: '次のページ', exact: true }).click();
+  await expect(page.getByLabel('ページ番号')).toHaveValue('2');
+  await page.getByLabel('表示倍率').selectOption('1.5');
+  const picker = await openMediaPicker(page);
+  await choosePdf(picker, [
+    [400, 600],
+    [450, 450],
+    [600, 300],
+  ]);
+  const first = picker.getByRole('checkbox', { name: '1ページ目', exact: true });
+  await first.uncheck();
+  await picker.getByRole('checkbox', { name: '3ページ目', exact: true }).check();
+  await first.check();
+  await expect(picker.getByRole('checkbox', { name: '2ページ目', exact: true })).not.toBeChecked();
+  await picker.getByRole('button', { name: 'このページに配置', exact: true }).click();
+
+  const card = page.locator('.stack-video-board').getByTestId('media-box');
+  await expect(card).toHaveCount(1);
+  await expectImageLoaded(card.locator('img'));
+  const thumbnail = card.getByRole('button', { name: 'PDFページを拡大', exact: true });
+  const original = await thumbnail.boundingBox();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await thumbnail.tap();
+  const focus = await expectFocusReady(page);
+  const stage = focus.getByTestId('stage');
+  const paper = focus.getByTestId('pdf-page');
+  const counter = focus.getByLabel('添付PDFのページ', { exact: true });
+  const previous = focus.getByRole('button', { name: '前の添付ページ', exact: true });
+  const next = focus.getByRole('button', { name: '次の添付ページ', exact: true });
+  const paperRatio = async () => {
+    const bounds = await paper.boundingBox();
+    return bounds && bounds.width / bounds.height;
+  };
+  await expect(counter).toHaveText('1 / 2');
+  await expect(previous).toBeDisabled();
+  await expect.poll(paperRatio).toBeCloseTo(400 / 600, 2);
+  const firstPen = await setPenStyle(page, 2, 6.4);
+  await writePencilLine(focus);
+  await expectFocusedInk(focus);
+
+  await next.click();
+  await expect(counter).toHaveText('2 / 2');
+  await expect(next).toBeDisabled();
+  await expectFocusReady(page);
+  await expect.poll(paperRatio).toBeCloseTo(2, 2);
+  await expectFocusedInk(focus, false);
+  const lastPen = await setPenStyle(page, 3, 4.8);
+  await writePencilLine(focus);
+  await expectFocusedInk(focus);
+  await expect
+    .poll(async () => (await storedProject(page)).pages[1].media?.[0])
+    .toMatchObject({
+      kind: 'pdf',
+      sourcePage: 1,
+      pageCount: 2,
+      ink: { width: 400, height: 600, strokes: [expect.objectContaining(firstPen.style)] },
+      pageInks: {
+        2: { width: 600, height: 300, strokes: [expect.objectContaining(lastPen.style)] },
+      },
+    });
+
+  await swipeFinger(stage, { x: 145, y: 0 }, 'touch');
+  await expect(counter).toHaveText('1 / 2');
+  await expectFocusReady(page);
+  await expectFocusedInk(focus);
+  await swipeFinger(stage, { x: -145, y: 0 }, 'pointer');
+  await expect(counter).toHaveText('2 / 2');
+  await expectFocusReady(page);
+  await expectFocusedInk(focus);
+  await swipeFinger(stage, { x: 0, y: 135 }, 'touch');
+  await expect(focus).toHaveCount(0);
+  await expect(page.getByLabel('ページ番号')).toHaveValue('2');
+  await expect(page.getByLabel('表示倍率')).toHaveValue('1.5');
+  expect(await thumbnail.boundingBox()).toEqual(original);
+  expect((await storedProject(page)).pages[1].strokes).toEqual([]);
+
+  await page.reload();
+  await expectImageLoaded(card.locator('img'));
+  await thumbnail.tap();
+  await expectFocusReady(page);
+  await expect(counter).toHaveText('1 / 2');
+  await expectFocusedInk(focus);
+  await next.click();
+  await expect(counter).toHaveText('2 / 2');
+  await expectFocusReady(page);
+  await expectFocusedInk(focus);
+});
+
+test('selecting all places every PDF page in one navigable attachment', async ({ page }) => {
+  await openSample(page);
+  const picker = await openMediaPicker(page);
+  await choosePdf(picker, [
+    [400, 600],
+    [450, 450],
+    [600, 300],
+  ]);
+  const insert = picker.getByRole('button', { name: 'このページに配置', exact: true });
+  await picker.getByRole('button', { name: '選択を解除', exact: true }).click();
+  await expect(insert).toBeDisabled();
+  await picker.getByRole('button', { name: 'すべて選択', exact: true }).click();
+  for (const number of [1, 2, 3]) {
+    await expect(
+      picker.getByRole('checkbox', { name: `${number}ページ目`, exact: true }),
+    ).toBeChecked();
+  }
+  await insert.click();
+
+  const card = page.locator('.stack-video-board').getByTestId('media-box');
+  await expect(card).toHaveCount(1);
+  await expectImageLoaded(card.locator('img'));
+  await card.getByRole('button', { name: 'PDFページを拡大', exact: true }).tap();
+  const focus = await expectFocusReady(page);
+  const counter = focus.getByLabel('添付PDFのページ', { exact: true });
+  const next = focus.getByRole('button', { name: '次の添付ページ', exact: true });
+  const previous = focus.getByRole('button', { name: '前の添付ページ', exact: true });
+  await expect(counter).toHaveText('1 / 3');
+  await next.click();
+  await expect(counter).toHaveText('2 / 3');
+  const paper = focus.getByTestId('pdf-page');
+  await expect
+    .poll(async () => {
+      const bounds = await paper.boundingBox();
+      return bounds && bounds.width / bounds.height;
+    })
+    .toBeCloseTo(1, 2);
+  await next.click();
+  await expect(counter).toHaveText('3 / 3');
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(counter).toHaveText('2 / 3');
 });

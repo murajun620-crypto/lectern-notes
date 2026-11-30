@@ -2,7 +2,7 @@ import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { getAsset } from './storage';
-import { uid } from './model';
+import { maxPdfPages, uid } from './model';
 import type { Page, Project } from './model';
 import { addPdfLink, drawPdfBackground, readVectorSource } from './pdf-background';
 import { drawPdfInk } from './pdf-ink';
@@ -64,7 +64,8 @@ export async function importPdf(file: File) {
   const data = await file.arrayBuffer();
   const doc = await pdfjs.getDocument({ data: data.slice(0), isEvalSupported: false }).promise;
   try {
-    if (doc.numPages > 2000) throw new Error('PDFは2000ページ以下にしてください。');
+    if (doc.numPages > maxPdfPages)
+      throw new Error(`PDFは${maxPdfPages}ページ以下にしてください。`);
     const id = uid(),
       pages: Page[] = [];
     for (let i = 1; i <= doc.numPages; i++) {

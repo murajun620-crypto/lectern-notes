@@ -233,6 +233,7 @@ export default function MediaBox({
     Math.max(4, screenHeight - handleSize - 4),
   );
   const typeLabel = placement.kind === 'pdf' ? 'PDFページ' : '画像';
+  const pageCount = placement.kind === 'pdf' ? (placement.pageCount ?? 1) : 1;
   const PreviewIcon = placement.kind === 'pdf' ? FileText : Image;
 
   return (
@@ -254,7 +255,9 @@ export default function MediaBox({
         type="button"
         className="media-thumbnail"
         aria-label={`${typeLabel}を拡大`}
-        aria-description={placement.name}
+        aria-description={
+          pageCount > 1 ? `${placement.name}、全${pageCount}ページ` : placement.name
+        }
         title={`${typeLabel}を拡大 · ${placement.name}`}
         onClick={(event) => onOpen(event.currentTarget, thumbnailError ? '' : thumbnail)}
       >
@@ -269,6 +272,15 @@ export default function MediaBox({
         {placement.ink?.strokes.length ? (
           <MediaInkThumbnail ink={placement.ink} deferInk={deferInk} />
         ) : null}
+        {pageCount > 1 && (
+          <span
+            className="media-thumbnail-page-count"
+            style={{ fontSize: 10 / zoom }}
+            aria-hidden="true"
+          >
+            {pageCount}ページ
+          </span>
+        )}
       </button>
       <button
         type="button"

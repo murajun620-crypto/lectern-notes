@@ -3,10 +3,12 @@ import { AnnotationMode, getDocument, type PDFDocumentProxy, type PDFPageProxy }
 import { getPdf } from './pdf';
 import { drawPdfBackground, readVectorSource } from './pdf-background';
 import { getAsset } from './storage';
+import { maxPdfPages } from './model';
 import type { MediaPlacement, Page } from './model';
 
 export type MediaSource = { name: string; width: number; height: number; data: ArrayBuffer } & (
-  { kind: 'image'; mimeType: 'image/png' | 'image/jpeg' } | { kind: 'pdf'; sourcePage: number }
+  | { kind: 'image'; mimeType: 'image/png' | 'image/jpeg' }
+  | { kind: 'pdf'; sourcePage: number; pageCount?: number }
 );
 
 export const mediaFileTypes =
@@ -102,37 +104,43 @@ export async function openMediaPdf(file: File) {
     isEvalSupported: false,
   });
   try {
-    return await task.promise;
+    const pdf = await task.promise;
+    if (pdf.numPages > maxPdfPages)
+      throw new Error(`PDFは${maxPdfPages}ページ以下にしてください。`);
+    return pdf;
   } catch (error) {
     await task.destroy().catch(() => {});
     throw error;
   }
 }
 
-export async function readMediaPdfPage(
+export async function readMediaPdfPages(
   file: File,
   source: PDFDocumentProxy,
-  pageNumber: number,
+  selection: ReadonlySet<number>,
 ): Promise<MediaSource> {
-  const page = await source.getPage(pageNumber);
-  const view = page.getViewport({ scale: 1 });
-  // Keep only the chosen page's visible content, including displayed annotations.
-  const single = await PDFDocument.create();
-  const output = single.addPage([view.width, view.height]);
-  await drawPdfBackground(
-    output,
-    page,
-    await readVectorSource(await file.arrayBuffer(), single),
-    false,
-  );
-  const data = new Uint8Array(await single.save()).buffer;
+  const pages = [...selection].sort((a, b) => a - b);
+  if (!pages.length || pages.some((n) => !Number.isInteger(n) || n < 1 || n > source.numPages))
+    throw new Error('表示するページを選んでください。');
+  const pdf = await PDFDocument.create();
+  const vector = await readVectorSource(await file.arrayBuffer(), pdf);
+  // Pack the selected pages in order, sharing resources and keeping displayed annotations.
+  for (const number of pages) {
+    const page = await source.getPage(number);
+    const { width, height } = page.getViewport({ scale: 1 });
+    await drawPdfBackground(pdf.addPage([width, height]), page, vector, false);
+    page.cleanup();
+  }
+  const { width, height } = pdf.getPage(0).getSize();
+  const pageLabel = pages.length === 1 ? `${pages[0]}ページ` : `${pages.length}ページ分`;
   return {
     kind: 'pdf',
-    data,
-    name: `${file.name.slice(0, 175)}・${pageNumber}ページ`,
+    data: new Uint8Array(await pdf.save()).buffer,
+    name: `${file.name.slice(0, 175)}・${pageLabel}`,
     sourcePage: 1,
-    width: view.width,
-    height: view.height,
+    ...(pages.length > 1 && { pageCount: pages.length }),
+    width,
+    height,
   };
 }
 

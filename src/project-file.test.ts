@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
-import { blankPage, type MediaPlacement, type Project } from './model';
+import { PDFDocument } from 'pdf-lib';
+import { blankPage, maxPdfPages, type MediaPlacement, type Project } from './model';
 import {
   deleteProject,
   exportBackup,
@@ -9,6 +10,7 @@ import {
   openProjectFile,
   prepareProjectFile,
   saveProjectWithMedia,
+  validateProject,
 } from './storage';
 
 const { projects, assets } = vi.hoisted(() => ({
@@ -156,6 +158,69 @@ describe('editable Lectern project files', () => {
     expect(restoredPdf).toEqual({ ...pdfPlacement, assetId: expect.stringMatching(/^sha256-/) });
     expect(assets.get(restoredImage.assetId)).toEqual(image);
     expect(assets.get(restoredPdf.assetId)).toEqual(clip);
+  });
+
+  it('restores one PDF asset with ink for individual attachment pages', async () => {
+    const packed = await PDFDocument.create();
+    packed.addPage([800, 400]);
+    packed.addPage([450, 450]);
+    packed.addPage([600, 800]);
+    const data = new Uint8Array(await packed.save()).buffer;
+    const firstInk = imagePlacement.ink!;
+    const attachment = {
+      ...pdfPlacement,
+      sourcePage: 1,
+      pageCount: 3,
+      ink: firstInk,
+      pageInks: {
+        3: {
+          width: 600,
+          height: 800,
+          strokes: [{ ...firstInk.strokes[0], id: 'later-page', color: '#123456' }],
+        },
+      },
+    };
+    project.pages[0].media = [attachment];
+    await saveProjectWithMedia(project, { id: attachment.assetId, data });
+    const file = await exportProjectFile(project);
+    const backup = await exportBackup(project);
+    const zip = await JSZip.loadAsync(await file.slice(header.length).arrayBuffer());
+    expect(Object.keys(zip.files).filter((name) => name.includes(attachment.assetId))).toEqual([
+      `assets/${attachment.assetId}.pdf`,
+    ]);
+    projects.clear();
+    assets.clear();
+
+    const restored = await openProjectFile(
+      await prepareProjectFile(new File([file], '資料.lectern')),
+    );
+    const restoredBackup = await importBackup(new File([backup], '資料.lecture.zip'));
+    for (const copy of [restored, restoredBackup]) {
+      const media = copy.pages[0].media![0];
+      expect(media).toEqual({ ...attachment, assetId: expect.any(String) });
+      expect(assets.get(media.assetId)).toEqual(data);
+    }
+  });
+
+  it('rejects PDF attachment counts and ink outside the stored page range', () => {
+    const ink = imagePlacement.ink!;
+    const attachment = { ...pdfPlacement, sourcePage: 1, pageCount: 3 };
+    for (const invalid of [
+      { ...attachment, pageCount: 0 },
+      { ...attachment, pageCount: null },
+      { ...attachment, pageCount: 2.5 },
+      { ...attachment, pageCount: maxPdfPages + 1 },
+      { ...attachment, sourcePage: 20_000 },
+      { ...attachment, pageInks: [ink] },
+      { ...attachment, pageInks: { 1: ink } },
+      { ...attachment, pageInks: { 4: ink } },
+      { ...attachment, pageInks: { '02': ink } },
+      { ...attachment, pageInks: { 2: { ...ink, width: 0 } } },
+      { ...imagePlacement, pageCount: 2 },
+    ]) {
+      const pages = [{ ...project.pages[0], media: [invalid] }, ...project.pages.slice(1)];
+      expect(() => validateProject({ ...project, pages })).toThrow('データ形式が不正');
+    }
   });
 
   it('rejects a replaced attachment with mismatched file data before saving anything', async () => {

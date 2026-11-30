@@ -679,7 +679,7 @@ export default function App() {
     [rememberEdit, replacePage],
   );
   const changeMediaInk = useCallback(
-    (pageId: string, mediaId: string, ink: MediaInk) => {
+    (pageId: string, mediaId: string, sourcePage: number, ink: MediaInk) => {
       const base = current.current;
       const owner = base?.pages.find((item) => item.id === pageId);
       if (!base || !owner?.media?.some((item) => item.id === mediaId)) return;
@@ -687,7 +687,12 @@ export default function App() {
         page.media?.some((item) => item.id === mediaId)
           ? {
               ...page,
-              media: page.media.map((item) => (item.id === mediaId ? { ...item, ink } : item)),
+              media: page.media.map((item) => {
+                if (item.id !== mediaId) return item;
+                if (item.kind === 'image' || sourcePage === item.sourcePage)
+                  return { ...item, ink };
+                return { ...item, pageInks: { ...item.pageInks, [sourcePage]: ink } };
+              }),
             }
           : page;
       const ownerHistory = history.current.get(pageId);
@@ -764,12 +769,14 @@ export default function App() {
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (!inMediaFocus && (e.key === 'ArrowRight' || e.key === 'PageDown')) {
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         e.preventDefault();
-        navigate(1);
-      } else if (!inMediaFocus && (e.key === 'ArrowLeft' || e.key === 'PageUp')) {
+        if (inMediaFocus) mediaFocusControls.current?.navigate(1);
+        else navigate(1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         e.preventDefault();
-        navigate(-1);
+        if (inMediaFocus) mediaFocusControls.current?.navigate(-1);
+        else navigate(-1);
       }
       const t = tools.find((t) => t.key.toLowerCase() === e.key.toLowerCase());
       if (t && !(textUnavailable && t.id === 'text')) setTool(t.id);

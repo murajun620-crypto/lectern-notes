@@ -34,6 +34,7 @@ export type MediaInk = {
   height: number;
   strokes: Stroke[];
 };
+export const maxPdfPages = 2000;
 export type MediaPlacement = {
   id: string;
   assetId: string;
@@ -43,7 +44,17 @@ export type MediaPlacement = {
   width: number;
   height: number;
   ink?: MediaInk;
-} & ({ kind: 'image'; mimeType: 'image/png' | 'image/jpeg' } | { kind: 'pdf'; sourcePage: number });
+} & (
+  | { kind: 'image'; mimeType: 'image/png' | 'image/jpeg' }
+  | {
+      kind: 'pdf';
+      sourcePage: number;
+      /** Consecutive pages in the stored PDF, starting at sourcePage. */
+      pageCount?: number;
+      /** Ink for later pages keyed by their stored PDF page number. The first uses ink. */
+      pageInks?: Record<number, MediaInk>;
+    }
+);
 export type PaperPattern = 'lined' | 'grid';
 export type Page = {
   id: string;

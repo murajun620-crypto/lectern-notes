@@ -119,6 +119,7 @@ function snapStroke(stroke: Stroke, shape: SnapShape): Stroke {
 type Props = {
   page: Page;
   captureViewRef?: Ref<() => StageLocation>;
+  finishPendingInkRef?: Ref<() => void>;
   restoreLocation?: StageLocation | null;
   continuousPages?: Page[];
   onFocusPage: (id: string) => void;
@@ -140,6 +141,7 @@ type Props = {
   showFooter: boolean;
   mediaFocus?: boolean;
   onSwipeDown?: () => void;
+  onMediaPageSwipe?: (delta: number) => void;
   suspended?: boolean;
   onMediaReady?: () => void;
   zoom: number;
@@ -163,6 +165,7 @@ type Props = {
 export default function Stage({
   page,
   captureViewRef,
+  finishPendingInkRef,
   restoreLocation,
   continuousPages,
   onFocusPage,
@@ -184,6 +187,7 @@ export default function Stage({
   showFooter,
   mediaFocus = false,
   onSwipeDown,
+  onMediaPageSwipe,
   suspended = false,
   onMediaReady,
   zoom,
@@ -325,6 +329,7 @@ export default function Stage({
   const pencilFinish = useRef<{ timer: ReturnType<typeof setTimeout>; finish: () => void } | null>(
     null,
   );
+  useImperativeHandle(finishPendingInkRef, () => () => pencilFinish.current?.finish(), []);
   const touches = useRef(new Map<number, Position>()),
     pinch = useRef<Pinch | null>(null);
   const palm = useRef(new PalmGuard());
@@ -1053,31 +1058,37 @@ export default function Stage({
     return selectionTransform(g.shape, page, anchor, anchor, ratio);
   };
   const finishSwipe = (dx: number, dy: number, startPan: Position) => {
+    const delta = dx < 0 ? 1 : -1;
+    const horizontal =
+      Math.abs(dx) >= Math.min(70, Math.max(40, size.w * 0.08)) &&
+      Math.abs(dx) > Math.abs(dy) * 1.4;
+    let action: (() => void) | undefined;
     if (mediaFocus) {
       if (
-        !onSwipeDown ||
-        dy < Math.min(80, Math.max(50, size.h * 0.12)) ||
-        dy <= Math.abs(dx) * 1.4 ||
         stylusContact.current !== null ||
         gesture.current?.pointerType === 'pen' ||
-        palm.current.blocksNavigation(performance.now(), palmRejection) ||
-        // When zoomed in, let a gesture that started below the top pan the media first.
-        (view.current.zoom > 1 && limit({ ...startPan, y: startPan.y + dy }).y > startPan.y + 2)
+        palm.current.blocksNavigation(performance.now(), palmRejection)
       )
         return false;
-    } else if (
-      stack.active ||
-      Math.abs(dx) < Math.min(70, Math.max(40, size.w * 0.08)) ||
-      Math.abs(dx) <= Math.abs(dy) * 1.4
-    )
-      return false;
+      // A zoomed page pans until the gesture starts at the corresponding edge.
+      const zoomed = view.current.zoom > 1;
+      const endPan = limit({ x: startPan.x + dx, y: startPan.y + dy });
+      if (
+        dy >= Math.min(80, Math.max(50, size.h * 0.12)) &&
+        dy > Math.abs(dx) * 1.4 &&
+        (!zoomed || endPan.y <= startPan.y + 2)
+      )
+        action = onSwipeDown;
+      else if (horizontal && onMediaPageSwipe && (!zoomed || Math.abs(endPan.x - startPan.x) <= 2))
+        action = () => onMediaPageSwipe(delta);
+    } else if (!stack.active && horizontal) action = () => onNavigate(delta);
+    if (!action) return false;
     gesture.current = null;
     clearInkGesture();
     swipe.current = null;
     tap.current = null;
     if (interacting.current) commitView();
-    if (mediaFocus) onSwipeDown?.();
-    else onNavigate(dx < 0 ? 1 : -1);
+    action();
     return true;
   };
   const finishPan = (history: PanHistory | undefined, releasedAt: number) => {

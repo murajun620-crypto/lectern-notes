@@ -8,8 +8,8 @@ import {
   useState,
 } from 'react';
 import type { Ref } from 'react';
-import { ArrowLeft } from 'lucide-react';
-import { drawStrokes } from './model';
+import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react';
+import { clamp, drawStrokes } from './model';
 import type { MediaInk, MediaPlacement, Page, Stroke, Tool } from './model';
 import { getPdf } from './pdf';
 import type { InkPriority, InputPreferences, PencilTool } from './input';
@@ -28,6 +28,7 @@ export type MediaFocusOrigin = {
 export type MediaFocusControls = {
   close: () => void;
   undoRedo: (redo?: boolean) => void;
+  navigate: (delta: number) => void;
 };
 export type MediaFocusHistory = { undo: boolean; redo: boolean };
 
@@ -141,7 +142,7 @@ export default function MediaFocus({
   inkPriority: InkPriority;
   controlsRef: Ref<MediaFocusControls>;
   onHistoryChange: (history: MediaFocusHistory) => void;
-  onInkChange: (ownerId: string, mediaId: string, ink: MediaInk) => void;
+  onInkChange: (ownerId: string, mediaId: string, sourcePage: number, ink: MediaInk) => void;
   onClose: () => void;
 }) {
   const focusSurface = useRef<HTMLElement>(null);
@@ -149,38 +150,57 @@ export default function MediaFocus({
   const layer = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
+  const finishPendingInk = useRef<() => void>(null);
   const [phase, setPhase] = useState<'opening' | 'open' | 'closing'>('opening');
-  const [painted, setPainted] = useState(false);
-  const [size, setSize] = useState<Size>(() => {
-    if (media.ink) return { width: media.ink.width, height: media.ink.height };
-    const scale = 840 / Math.max(media.width, media.height);
-    return { width: media.width * scale, height: media.height * scale };
-  });
-  const [loaded, setLoaded] = useState(media.kind === 'image' || !!media.ink);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [paintedId, setPaintedId] = useState('');
+  const [pdfSize, setPdfSize] = useState<{ sourcePage: number; width: number; height: number }>();
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(1);
-  const history = useRef<{ undo: Stroke[][]; redo: Stroke[][] }>({ undo: [], redo: [] });
+  const firstPage = media.kind === 'pdf' ? media.sourcePage : 0;
+  const pageCount = media.kind === 'pdf' ? (media.pageCount ?? 1) : 1;
+  const sourcePage = firstPage + pageIndex;
+  const frameId = `media-${media.id}-${sourcePage}`;
+  const ink =
+    pageIndex === 0 ? media.ink : media.kind === 'pdf' ? media.pageInks?.[sourcePage] : undefined;
+  const imageScale = 840 / Math.max(media.width, media.height);
+  const dimensions =
+    ink ??
+    (media.kind === 'image'
+      ? { width: media.width * imageScale, height: media.height * imageScale }
+      : pdfSize?.sourcePage === sourcePage
+        ? pdfSize
+        : undefined);
+  const widthOfPage = dimensions?.width;
+  const heightOfPage = dimensions?.height;
+  const loaded = dimensions !== undefined;
+  const history = useRef(new Map<number, { undo: Stroke[][]; redo: Stroke[][] }>());
   const historyAvailability = useRef<MediaFocusHistory>({ undo: false, redo: false });
-  const updateHistoryAvailability = useCallback(() => {
-    const undo = history.current.undo.length > 0;
-    const redo = history.current.redo.length > 0;
-    if (historyAvailability.current.undo === undo && historyAvailability.current.redo === redo)
-      return;
-    historyAvailability.current = { undo, redo };
-    onHistoryChange(historyAvailability.current);
-  }, [onHistoryChange]);
+  const updateHistoryAvailability = useCallback(
+    (sourcePage: number) => {
+      const entry = history.current.get(sourcePage);
+      const undo = !!entry?.undo.length;
+      const redo = !!entry?.redo.length;
+      if (historyAvailability.current.undo === undo && historyAvailability.current.redo === redo)
+        return;
+      historyAvailability.current = { undo, redo };
+      onHistoryChange(historyAvailability.current);
+    },
+    [onHistoryChange],
+  );
   const frame = useMemo<Page | undefined>(() => {
-    if (!loaded) return;
+    if (widthOfPage === undefined || heightOfPage === undefined) return;
     return {
-      id: `media-${media.id}`,
-      ...size,
+      id: frameId,
+      width: widthOfPage,
+      height: heightOfPage,
       ...(media.kind === 'pdf'
-        ? { assetId: media.assetId, sourcePage: media.sourcePage }
+        ? { assetId: media.assetId, sourcePage }
         : { image: { assetId: media.assetId, mimeType: media.mimeType } }),
-      strokes: media.ink?.strokes ?? [],
+      strokes: ink?.strokes ?? [],
       videos: [],
     };
-  }, [loaded, size, media]);
+  }, [frameId, widthOfPage, heightOfPage, media, sourcePage, ink]);
   const latestFrame = useRef(frame);
   useLayoutEffect(() => {
     latestFrame.current = frame;
@@ -189,11 +209,10 @@ export default function MediaFocus({
     if (media.kind !== 'pdf' || loaded) return;
     let cancelled = false;
     void (async () => {
-      const page = await (await getPdf(media.assetId)).getPage(media.sourcePage);
+      const page = await (await getPdf(media.assetId)).getPage(sourcePage);
       const { width, height } = page.getViewport({ scale: 1 });
       if (cancelled) return;
-      setSize({ width, height });
-      setLoaded(true);
+      setPdfSize({ sourcePage, width, height });
     })().catch((reason: unknown) => {
       if (!cancelled)
         setError(reason instanceof Error ? reason.message : 'PDFページを表示できませんでした。');
@@ -201,54 +220,77 @@ export default function MediaFocus({
     return () => {
       cancelled = true;
     };
-  }, [loaded, media]);
+  }, [loaded, media.kind, media.assetId, sourcePage]);
 
   const changeStrokes = useCallback(
     (strokes: Stroke[]) => {
       const previous = latestFrame.current;
       if (!previous) return;
       latestFrame.current = { ...previous, strokes };
-      onInkChange(origin.pageId, origin.mediaId, {
+      onInkChange(origin.pageId, origin.mediaId, sourcePage, {
         width: previous.width,
         height: previous.height,
         strokes,
       });
     },
-    [onInkChange, origin],
+    [onInkChange, origin, sourcePage],
   );
   const onChange = useCallback(
-    (_id: string, edit: (previous: Page) => Page) => {
+    (id: string, edit: (previous: Page) => Page) => {
       const previous = latestFrame.current;
-      if (!previous) return;
+      if (!previous || previous.id !== id) return;
       const next = edit(previous);
       if (previous.strokes === next.strokes) return;
-      const entry = history.current;
+      const entry = history.current.get(sourcePage) ?? { undo: [], redo: [] };
       entry.undo.push(previous.strokes);
       if (entry.undo.length > historyLimit) entry.undo.shift();
       entry.redo = [];
+      history.current.set(sourcePage, entry);
       changeStrokes(next.strokes);
-      updateHistoryAvailability();
+      updateHistoryAvailability(sourcePage);
     },
-    [changeStrokes, updateHistoryAvailability],
+    [changeStrokes, sourcePage, updateHistoryAvailability],
   );
   const undoRedo = useCallback(
     (redo = false) => {
       const previous = latestFrame.current;
       if (!previous || phase !== 'open') return;
-      const { undo, redo: restore } = history.current;
+      const entry = history.current.get(sourcePage);
+      if (!entry) return;
+      const { undo, redo: restore } = entry;
       const next = (redo ? restore : undo).pop();
       if (!next) return;
       (redo ? undo : restore).push(previous.strokes);
       changeStrokes(next);
-      updateHistoryAvailability();
+      updateHistoryAvailability(sourcePage);
     },
-    [changeStrokes, phase, updateHistoryAvailability],
+    [changeStrokes, phase, sourcePage, updateHistoryAvailability],
   );
   const close = useCallback(() => {
+    finishPendingInk.current?.();
     setPhase((current) => (current === 'open' ? 'closing' : current));
   }, []);
-  useImperativeHandle(controlsRef, () => ({ close, undoRedo }), [close, undoRedo]);
-  const ready = useCallback(() => setPainted(true), []);
+  const navigate = useCallback(
+    (delta: number) => {
+      const nextIndex = clamp(pageIndex + delta, 0, pageCount - 1);
+      if (phase !== 'open' || nextIndex === pageIndex) return;
+      finishPendingInk.current?.();
+      if (inkPriority.blocksControls('mouse')) return;
+      setPageIndex(nextIndex);
+      setPaintedId('');
+      setZoom(1);
+      setError('');
+      updateHistoryAvailability(firstPage + nextIndex);
+    },
+    [firstPage, inkPriority, pageCount, pageIndex, phase, updateHistoryAvailability],
+  );
+  useImperativeHandle(controlsRef, () => ({ close, undoRedo, navigate }), [
+    close,
+    undoRedo,
+    navigate,
+  ]);
+  const ready = useCallback(() => setPaintedId(frameId), [frameId]);
+  const painted = paintedId === frameId;
 
   useLayoutEffect(() => {
     if (phase === 'open') {
@@ -272,7 +314,16 @@ export default function MediaFocus({
         : containedRect(area, { width: media.width, height: media.height });
     const from =
       closing && origin.anchor.isConnected ? origin.anchor.getBoundingClientRect() : origin.rect;
-    const animations = animateZoom(surface, fade, from, target, area, closing);
+    let animations: Animation[];
+    if (closing && pageIndex !== 0) {
+      // Only the first page has a matching thumbnail in the parent document.
+      animations =
+        overlay?.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches
+          ? [overlay.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: 'both' })]
+          : [];
+    } else {
+      animations = animateZoom(surface, fade, from, target, area, closing);
+    }
     let cancelled = false;
     void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
       if (cancelled) return;
@@ -289,23 +340,31 @@ export default function MediaFocus({
       cancelled = true;
       for (const animation of animations) animation.cancel();
     };
-  }, [phase, origin, media.width, media.height, onClose]);
+  }, [phase, origin, media.width, media.height, onClose, pageIndex]);
 
   useLayoutEffect(() => {
-    if (phase !== 'open' || painted || !viewport.current || !layer.current) return;
+    if (phase !== 'open' || pageIndex !== 0 || painted || !viewport.current || !layer.current)
+      return;
     const area = viewport.current;
     const surface = layer.current;
     const fit = () => {
       const bounds = area.getBoundingClientRect();
-      placeZoomLayer(surface, containedRect(bounds, size), bounds);
+      placeZoomLayer(
+        surface,
+        containedRect(bounds, {
+          width: widthOfPage ?? media.width,
+          height: heightOfPage ?? media.height,
+        }),
+        bounds,
+      );
     };
     fit();
     const resize = new ResizeObserver(fit);
     resize.observe(area);
     return () => resize.disconnect();
-  }, [phase, painted, size]);
+  }, [phase, painted, pageIndex, widthOfPage, heightOfPage, media.width, media.height]);
 
-  const showing = phase === 'open' && painted;
+  const showing = painted && (phase === 'open' || (phase === 'closing' && pageIndex !== 0));
   return (
     <section
       ref={focusSurface}
@@ -325,11 +384,47 @@ export default function MediaFocus({
       >
         <ArrowLeft size={18} /> 元のページに戻る
       </button>
-      <div ref={viewport} className="media-focus-viewport" data-ready={showing} inert={!showing}>
+      {pageCount > 1 && phase === 'open' && (
+        <div
+          className="media-focus-pages"
+          role="group"
+          aria-label="添付PDFのページ送り"
+          data-ink-controls=""
+        >
+          <button
+            type="button"
+            aria-label="前の添付ページ"
+            disabled={pageIndex === 0}
+            onClick={() => navigate(-1)}
+          >
+            <ChevronLeft size={20} />
+          </button>
+          <span role="status" aria-label="添付PDFのページ">
+            {pageIndex + 1} / {pageCount}
+          </span>
+          <button
+            type="button"
+            aria-label="次の添付ページ"
+            disabled={pageIndex === pageCount - 1}
+            onClick={() => navigate(1)}
+          >
+            <ChevronRight size={20} />
+          </button>
+        </div>
+      )}
+      <div
+        ref={viewport}
+        className="media-focus-viewport"
+        data-ready={showing}
+        inert={!showing || phase !== 'open'}
+      >
         {frame && (
           <Stage
+            key={frame.id}
             mediaFocus
             onSwipeDown={close}
+            onMediaPageSwipe={pageCount > 1 ? navigate : undefined}
+            finishPendingInkRef={finishPendingInk}
             page={frame}
             onMediaReady={ready}
             tool={tool}
@@ -364,10 +459,20 @@ export default function MediaFocus({
           />
         )}
       </div>
-      <div className="media-focus-zoom-layer" ref={layer} hidden={showing} aria-hidden="true">
+      <div
+        className="media-focus-zoom-layer"
+        ref={layer}
+        hidden={showing || pageIndex !== 0}
+        aria-hidden="true"
+      >
         {origin.thumbnail && <img src={origin.thumbnail} alt="" draggable={false} />}
         {!showing && <TransitionInk ink={media.ink} />}
       </div>
+      {phase === 'open' && pageIndex !== 0 && !painted && !error && (
+        <p className="media-focus-status" role="status">
+          ページを読み込み中…
+        </p>
+      )}
       {error && (
         <p className="media-focus-error" role="alert">
           {error}
