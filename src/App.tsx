@@ -80,7 +80,11 @@ import {
 } from './storage';
 import { initialMediaRect, type MediaSource } from './media-files';
 import { MediaInsertForm } from './MediaDialogs';
-import MediaFocus, { type MediaFocusOrigin } from './MediaFocus';
+import MediaFocus, {
+  type MediaFocusControls,
+  type MediaFocusHistory,
+  type MediaFocusOrigin,
+} from './MediaFocus';
 import { matchesTag, ProjectTagForm, TagFilter } from './ProjectTags';
 import { PdfShare } from './PdfShare';
 import { demoFile, exportPdf, importPdf, releasePdfs, renderPage } from './pdf';
@@ -453,15 +457,25 @@ export default function App() {
     [videoError, setVideoError] = useState('');
   const [mediaSaving, setMediaSaving] = useState(false);
   const [mediaOrigin, setMediaOrigin] = useState<MediaFocusOrigin | null>(null);
+  const mediaFocusControls = useRef<MediaFocusControls>(null);
+  const [mediaFocusHistory, setMediaFocusHistory] = useState<MediaFocusHistory>({
+    undo: false,
+    redo: false,
+  });
   const openMedia = useCallback(
-    (pageId: string, media: MediaPlacement, anchor: HTMLElement, thumbnail: string) =>
+    (pageId: string, media: MediaPlacement, anchor: HTMLElement, thumbnail: string) => {
+      if (media.kind === 'image') {
+        setTool((active) => (active === 'text' ? lastWritingTool.current : active));
+      }
+      setMediaFocusHistory({ undo: false, redo: false });
       setMediaOrigin({
         pageId,
         mediaId: media.id,
         anchor,
         thumbnail,
         rect: anchor.getBoundingClientRect(),
-      }),
+      });
+    },
     [],
   );
   const focusedMedia =
@@ -469,6 +483,8 @@ export default function App() {
     project?.pages
       .find((item) => item.id === mediaOrigin.pageId)
       ?.media?.find((item) => item.id === mediaOrigin.mediaId);
+  const inMediaFocus = !!focusedMedia;
+  const textUnavailable = focusedMedia?.kind === 'image';
   const input = useRef<HTMLInputElement>(null),
     backupInput = useRef<HTMLInputElement>(null),
     append = useRef(false),
@@ -716,15 +732,22 @@ export default function App() {
     },
     [replacePage],
   );
+  const undoRedoInk = useCallback(
+    (redo = false) => {
+      if (inMediaFocus) mediaFocusControls.current?.undoRedo(redo);
+      else undoRedo(redo);
+    },
+    [inMediaFocus, undoRedo],
+  );
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (
-        (e.target as HTMLElement).closest('input,textarea,select,dialog') ||
-        busy ||
-        dialog ||
-        focusedMedia
-      )
+      if (e.defaultPrevented || busy || dialog) return;
+      if (inMediaFocus && e.key === 'Escape') {
+        e.preventDefault();
+        mediaFocusControls.current?.close();
         return;
+      }
+      if ((e.target as HTMLElement).closest('input,textarea,select,dialog')) return;
       if (e.key === 'Escape') {
         if (fullscreen) exitFullscreen();
         return;
@@ -732,28 +755,37 @@ export default function App() {
       if (!current.current) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        undoRedo(e.shiftKey);
+        undoRedoInk(e.shiftKey);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
-        undoRedo(true);
+        undoRedoInk(true);
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+      if (!inMediaFocus && (e.key === 'ArrowRight' || e.key === 'PageDown')) {
         e.preventDefault();
         navigate(1);
-      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      } else if (!inMediaFocus && (e.key === 'ArrowLeft' || e.key === 'PageUp')) {
         e.preventDefault();
         navigate(-1);
       }
       const t = tools.find((t) => t.key.toLowerCase() === e.key.toLowerCase());
-      if (t) setTool(t.id);
+      if (t && !(textUnavailable && t.id === 'text')) setTool(t.id);
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [undoRedo, navigate, busy, dialog, focusedMedia, fullscreen, exitFullscreen]);
+  }, [
+    undoRedoInk,
+    navigate,
+    busy,
+    dialog,
+    inMediaFocus,
+    textUnavailable,
+    fullscreen,
+    exitFullscreen,
+  ]);
   useEffect(() => {
     if (!fullscreen) setDocumentTools(false);
   }, [fullscreen]);
@@ -1385,7 +1417,7 @@ export default function App() {
               className="editor-header"
               id="document-tools"
               data-ink-controls=""
-              inert={!!focusedMedia}
+              inert={inMediaFocus}
             >
               <IconButton label="ライブラリに戻る" onClick={returnLibrary}>
                 <ArrowLeft size={21} />
@@ -1461,7 +1493,7 @@ export default function App() {
               </div>
             </header>
           )}
-          <div className="toolbar" data-ink-controls="" inert={!!focusedMedia}>
+          <div className="toolbar" data-ink-controls="">
             <div className="tool-group">
               {tools.map((t) => (
                 <button
@@ -1470,6 +1502,7 @@ export default function App() {
                   title={`${t.label} (${t.key})`}
                   aria-label={t.label}
                   aria-pressed={tool === t.id}
+                  disabled={textUnavailable && t.id === 'text'}
                   onClick={() => setTool(t.id)}
                 >
                   {t.icon}
@@ -1487,6 +1520,7 @@ export default function App() {
               }}
               title="YouTube動画を挿入"
               aria-label="YouTube挿入"
+              disabled={inMediaFocus}
             >
               <Video />
               <span>動画を挿入</span>
@@ -1598,13 +1632,17 @@ export default function App() {
             </div>
             <div className="toolbar-spacer" />
             <div className="history-tools">
-              <IconButton label="元に戻す" onClick={() => undoRedo()} disabled={!h?.undo.length}>
+              <IconButton
+                label="元に戻す"
+                onClick={() => undoRedoInk()}
+                disabled={inMediaFocus ? !mediaFocusHistory.undo : !h?.undo.length}
+              >
                 <Undo2 size={21} />
               </IconButton>
               <IconButton
                 label="やり直す"
-                onClick={() => undoRedo(true)}
-                disabled={!h?.redo.length}
+                onClick={() => undoRedoInk(true)}
+                disabled={inMediaFocus ? !mediaFocusHistory.redo : !h?.redo.length}
               >
                 <Redo2 size={21} />
               </IconButton>
@@ -1616,10 +1654,11 @@ export default function App() {
                 (fullscreen ? setFullscreenSidebar : setSidebar)((visible) => !visible)
               }
               active={showSidebar}
+              disabled={inMediaFocus}
             >
               <LayoutGrid size={21} />
             </IconButton>
-            <details className="insert-page-menu">
+            <details className="insert-page-menu" inert={inMediaFocus}>
               <summary className="icon-button" title="ページを挿入" aria-label="ページを挿入">
                 <FilePlus2 size={21} />
               </summary>
@@ -1796,6 +1835,7 @@ export default function App() {
                 className="toolbar-video-actions"
                 role="group"
                 aria-label={`動画${i + 1}の操作`}
+                inert={inMediaFocus}
               >
                 <PlaybackButtons actions={actions} />
               </div>
@@ -1822,6 +1862,7 @@ export default function App() {
                 aria-label="資料メニュー"
                 aria-expanded={documentTools}
                 aria-controls="document-tools"
+                disabled={inMediaFocus}
                 onClick={() => setDocumentTools((open) => !open)}
               >
                 <FileText size={19} />
@@ -1835,9 +1876,9 @@ export default function App() {
               {fullscreen ? <Minimize size={19} /> : <Maximize size={19} />}
             </IconButton>
           </div>
-          <div className="editor-body" inert={!!focusedMedia}>
+          <div className="editor-body">
             {showSidebar && (
-              <aside className="page-sidebar" data-ink-controls="">
+              <aside className="page-sidebar" data-ink-controls="" inert={inMediaFocus}>
                 <div className="sidebar-heading">
                   ページ <span>{project.pages.length}</span>
                 </div>
@@ -1933,7 +1974,7 @@ export default function App() {
                   onCopyInk={setInkClipboard}
                   onInsertPdfVideo={insertVideoOnPage}
                   onOpenMedia={openMedia}
-                  suspended={!!focusedMedia}
+                  suspended={inMediaFocus}
                   onChange={changePage}
                   onNavigate={navigate}
                   onError={setError}
@@ -1947,6 +1988,7 @@ export default function App() {
                   aria-label="直前の表示に戻る"
                   title={`${returnPage + 1}ページの元の表示に戻る`}
                   onClick={returnToView}
+                  inert={inMediaFocus}
                 >
                   <CornerUpLeft size={16} aria-hidden="true" />
                   {returnPage + 1}ページに戻る
@@ -1967,7 +2009,7 @@ export default function App() {
                     className="edge-nav prev"
                     data-ink-controls=""
                     aria-label="前のページ"
-                    disabled={project.currentPage === 0}
+                    disabled={inMediaFocus || project.currentPage === 0}
                     onClick={() => navigate(-1)}
                   >
                     <ChevronLeft />
@@ -1976,17 +2018,41 @@ export default function App() {
                     className="edge-nav next"
                     data-ink-controls=""
                     aria-label="次のページ"
-                    disabled={project.currentPage === project.pages.length - 1}
+                    disabled={inMediaFocus || project.currentPage === project.pages.length - 1}
                     onClick={() => navigate(1)}
                   >
                     <ChevronRight />
                   </button>
                 </>
               )}
+              {focusedMedia && mediaOrigin && (
+                <MediaFocus
+                  key={focusedMedia.id}
+                  media={focusedMedia}
+                  origin={mediaOrigin}
+                  controlsRef={mediaFocusControls}
+                  onHistoryChange={setMediaFocusHistory}
+                  preferences={preferences}
+                  tool={tool}
+                  pencilTool={pencilTool.current}
+                  color={color}
+                  width={width}
+                  fingerInk={fingerInk}
+                  trail={trail}
+                  onToggleEraser={toggleEraser}
+                  onInkScaleChange={syncNibScale}
+                  inkClipboard={inkClipboard}
+                  onCopyInk={setInkClipboard}
+                  inkPriority={inkPriority}
+                  pencilDiagnostics={pencilDiagnostics}
+                  onInkChange={changeMediaInk}
+                  onClose={closeMedia}
+                />
+              )}
             </div>
           </div>
           {preferences.showFooter && (
-            <footer className="editor-footer" data-ink-controls="" inert={!!focusedMedia}>
+            <footer className="editor-footer" data-ink-controls="" inert={inMediaFocus}>
               <span className="footer-tool">
                 <span className="live-dot" />{' '}
                 {tool === 'text' ? '本文選択' : `${tools.find((t) => t.id === tool)?.label}ツール`}
@@ -2109,27 +2175,6 @@ export default function App() {
             onCancel={() => setDialog(null)}
           />
         </Modal>
-      )}
-      {focusedMedia && mediaOrigin && (
-        <MediaFocus
-          key={focusedMedia.id}
-          media={focusedMedia}
-          origin={mediaOrigin}
-          preferences={preferences}
-          penColor={
-            typeof colorChoices.pen === 'number'
-              ? preferences.presets[colorChoices.pen]
-              : colorChoices.pen
-          }
-          highlighterColor={
-            typeof colorChoices.highlighter === 'number'
-              ? preferences.highlighterPresets[colorChoices.highlighter]
-              : colorChoices.highlighter
-          }
-          inkPriority={inkPriority}
-          onInkChange={changeMediaInk}
-          onClose={closeMedia}
-        />
       )}
       {tagging && (
         <Modal title="科目・年度を編集" onClose={() => setDialog(null)}>

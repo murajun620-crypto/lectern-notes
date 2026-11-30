@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Eraser, Hand, Highlighter, PenLine, Redo2, Undo2 } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { Ref } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import { drawStrokes } from './model';
-import type { MediaInk, MediaPlacement, Page, Stroke } from './model';
+import type { MediaInk, MediaPlacement, Page, Stroke, Tool } from './model';
 import { getPdf } from './pdf';
-import type { InkPriority, PencilTool } from './input';
-import type { InputPreferences } from './input';
+import type { InkPriority, InputPreferences, PencilTool } from './input';
+import type { PencilDiagnostics } from './pencil-diagnostics';
 import Stage from './Stage';
 import './media-focus.css';
 
@@ -16,19 +25,17 @@ export type MediaFocusOrigin = {
   thumbnail: string;
 };
 
+export type MediaFocusControls = {
+  close: () => void;
+  undoRedo: (redo?: boolean) => void;
+};
+export type MediaFocusHistory = { undo: boolean; redo: boolean };
+
 type Size = { width: number; height: number };
 type Rect = Size & { left: number; top: number };
 
 const noAction = () => {};
-const skipVideo = () => false;
 const historyLimit = 60;
-const tools = [
-  { tool: 'pen', name: 'ペン', Icon: PenLine },
-  { tool: 'highlighter', name: '蛍光ペン', Icon: Highlighter },
-  { tool: 'eraser', name: '消しゴム', Icon: Eraser },
-  { tool: 'hand', name: '移動', Icon: Hand },
-] as const;
-type FocusTool = (typeof tools)[number]['tool'];
 
 function containedRect(area: Rect, media: Size): Rect {
   const scale = Math.min(area.width / media.width, area.height / media.height);
@@ -42,9 +49,9 @@ function containedRect(area: Rect, media: Size): Rect {
   };
 }
 
-function placeZoomLayer(layer: HTMLElement, to: Rect) {
-  layer.style.left = `${to.left}px`;
-  layer.style.top = `${to.top}px`;
+function placeZoomLayer(layer: HTMLElement, to: Rect, area: Rect) {
+  layer.style.left = `${to.left - area.left}px`;
+  layer.style.top = `${to.top - area.top}px`;
   layer.style.width = `${to.width}px`;
   layer.style.height = `${to.height}px`;
 }
@@ -58,9 +65,10 @@ function animateZoom(
   backdrop: HTMLElement,
   from: Rect,
   to: Rect,
+  area: Rect,
   closing: boolean,
 ) {
-  placeZoomLayer(layer, to);
+  placeZoomLayer(layer, to, area);
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const duration = reduced || !layer.animate || from.width <= 0 || from.height <= 0 ? 0 : 280;
   if (!duration) return [];
@@ -99,21 +107,44 @@ export default function MediaFocus({
   media,
   origin,
   preferences,
-  penColor,
-  highlighterColor,
+  tool,
+  pencilTool,
+  color,
+  width,
+  fingerInk,
+  trail,
+  onToggleEraser,
+  onInkScaleChange,
+  inkClipboard,
+  onCopyInk,
+  pencilDiagnostics,
   inkPriority,
+  controlsRef,
+  onHistoryChange,
   onInkChange,
   onClose,
 }: {
   media: MediaPlacement;
   origin: MediaFocusOrigin;
   preferences: InputPreferences;
-  penColor: string;
-  highlighterColor: string;
+  tool: Tool;
+  pencilTool: PencilTool;
+  color: string;
+  width: number;
+  fingerInk: boolean;
+  trail: boolean;
+  onToggleEraser: () => void;
+  onInkScaleChange: (scale: number) => void;
+  inkClipboard: Stroke[];
+  onCopyInk: (strokes: Stroke[]) => void;
+  pencilDiagnostics: PencilDiagnostics | null;
   inkPriority: InkPriority;
+  controlsRef: Ref<MediaFocusControls>;
+  onHistoryChange: (history: MediaFocusHistory) => void;
   onInkChange: (ownerId: string, mediaId: string, ink: MediaInk) => void;
   onClose: () => void;
 }) {
+  const focusSurface = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
@@ -128,9 +159,16 @@ export default function MediaFocus({
   const [loaded, setLoaded] = useState(media.kind === 'image' || !!media.ink);
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(1);
-  const [tool, setTool] = useState<FocusTool>('pen');
-  const previousWriteTool = useRef<'pen' | 'highlighter'>('pen');
   const history = useRef<{ undo: Stroke[][]; redo: Stroke[][] }>({ undo: [], redo: [] });
+  const historyAvailability = useRef<MediaFocusHistory>({ undo: false, redo: false });
+  const updateHistoryAvailability = useCallback(() => {
+    const undo = history.current.undo.length > 0;
+    const redo = history.current.redo.length > 0;
+    if (historyAvailability.current.undo === undo && historyAvailability.current.redo === redo)
+      return;
+    historyAvailability.current = { undo, redo };
+    onHistoryChange(historyAvailability.current);
+  }, [onHistoryChange]);
   const frame = useMemo<Page | undefined>(() => {
     if (!loaded) return;
     return {
@@ -189,28 +227,37 @@ export default function MediaFocus({
       if (entry.undo.length > historyLimit) entry.undo.shift();
       entry.redo = [];
       changeStrokes(next.strokes);
+      updateHistoryAvailability();
     },
-    [changeStrokes],
+    [changeStrokes, updateHistoryAvailability],
   );
-  const undoRedo = (redo = false) => {
-    const previous = latestFrame.current;
-    if (!previous) return;
-    const { undo, redo: restore } = history.current;
-    const next = (redo ? restore : undo).pop();
-    if (!next) return;
-    (redo ? undo : restore).push(previous.strokes);
-    changeStrokes(next);
-  };
-  const close = () => {
-    if (phase === 'open') setPhase('closing');
-  };
+  const undoRedo = useCallback(
+    (redo = false) => {
+      const previous = latestFrame.current;
+      if (!previous || phase !== 'open') return;
+      const { undo, redo: restore } = history.current;
+      const next = (redo ? restore : undo).pop();
+      if (!next) return;
+      (redo ? undo : restore).push(previous.strokes);
+      changeStrokes(next);
+      updateHistoryAvailability();
+    },
+    [changeStrokes, phase, updateHistoryAvailability],
+  );
+  const close = useCallback(() => {
+    setPhase((current) => (current === 'open' ? 'closing' : current));
+  }, []);
+  useImperativeHandle(controlsRef, () => ({ close, undoRedo }), [close, undoRedo]);
   const ready = useCallback(() => setPainted(true), []);
 
   useLayoutEffect(() => {
     if (phase === 'open') {
-      back.current?.focus({ preventScroll: true });
+      const active = document.activeElement;
+      if (!active || active === document.body || origin.anchor.contains(active))
+        back.current?.focus({ preventScroll: true });
       return;
     }
+    const overlay = focusSurface.current;
     const surface = layer.current;
     const fade = backdrop.current;
     const area = viewport.current?.getBoundingClientRect();
@@ -225,13 +272,17 @@ export default function MediaFocus({
         : containedRect(area, { width: media.width, height: media.height });
     const from =
       closing && origin.anchor.isConnected ? origin.anchor.getBoundingClientRect() : origin.rect;
-    const animations = animateZoom(surface, fade, from, target, closing);
+    const animations = animateZoom(surface, fade, from, target, area, closing);
     let cancelled = false;
     void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
       if (cancelled) return;
       if (closing) {
         onClose();
-        requestAnimationFrame(() => origin.anchor.focus({ preventScroll: true }));
+        requestAnimationFrame(() => {
+          const active = document.activeElement;
+          if (!active || active === document.body || overlay?.contains(active))
+            origin.anchor.focus({ preventScroll: true });
+        });
       } else setPhase('open');
     });
     return () => {
@@ -244,84 +295,36 @@ export default function MediaFocus({
     if (phase !== 'open' || painted || !viewport.current || !layer.current) return;
     const area = viewport.current;
     const surface = layer.current;
-    const fit = () => placeZoomLayer(surface, containedRect(area.getBoundingClientRect(), size));
+    const fit = () => {
+      const bounds = area.getBoundingClientRect();
+      placeZoomLayer(surface, containedRect(bounds, size), bounds);
+    };
     fit();
     const resize = new ResizeObserver(fit);
     resize.observe(area);
     return () => resize.disconnect();
   }, [phase, painted, size]);
 
-  const select = (next: FocusTool) => {
-    if (next === 'pen' || next === 'highlighter') previousWriteTool.current = next;
-    setTool(next);
-  };
-  const pencilTool: PencilTool = tool === 'hand' ? previousWriteTool.current : tool;
-  const selectEraser = () =>
-    setTool((current) => (current === 'eraser' ? previousWriteTool.current : 'eraser'));
   const showing = phase === 'open' && painted;
   return (
     <section
+      ref={focusSurface}
       className="media-focus"
       aria-label={`${media.name}の拡大表示`}
       data-testid="media-focus"
       data-phase={phase}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          close();
-        } else if (
-          (event.metaKey || event.ctrlKey) &&
-          ['z', 'y'].includes(event.key.toLowerCase())
-        ) {
-          event.preventDefault();
-          undoRedo(event.shiftKey || event.key.toLowerCase() === 'y');
-        }
-      }}
     >
       <div className="media-focus-matte" ref={backdrop} aria-hidden="true" />
-      <div className="media-focus-toolbar" data-ink-controls="">
-        <button
-          ref={back}
-          className="media-focus-back"
-          type="button"
-          disabled={phase !== 'open'}
-          onClick={close}
-        >
-          <ArrowLeft size={20} /> <span>元のページに戻る</span>
-        </button>
-        <div className="media-focus-tools" role="group" aria-label="拡大表示の筆記ツール">
-          {tools.map(({ tool: choice, name, Icon }) => (
-            <button
-              key={choice}
-              type="button"
-              title={name}
-              aria-label={name}
-              aria-pressed={tool === choice}
-              onClick={() => select(choice)}
-            >
-              <Icon size={20} />
-            </button>
-          ))}
-          <button
-            type="button"
-            title="元に戻す"
-            aria-label="元に戻す"
-            disabled={!history.current.undo.length}
-            onClick={() => undoRedo()}
-          >
-            <Undo2 size={20} />
-          </button>
-          <button
-            type="button"
-            title="やり直す"
-            aria-label="やり直す"
-            disabled={!history.current.redo.length}
-            onClick={() => undoRedo(true)}
-          >
-            <Redo2 size={20} />
-          </button>
-        </div>
-      </div>
+      <button
+        ref={back}
+        className="media-focus-back"
+        data-ink-controls=""
+        type="button"
+        disabled={phase !== 'open'}
+        onClick={close}
+      >
+        <ArrowLeft size={18} /> 元のページに戻る
+      </button>
       <div ref={viewport} className="media-focus-viewport" data-ready={showing} inert={!showing}>
         {frame && (
           <Stage
@@ -330,32 +333,28 @@ export default function MediaFocus({
             onMediaReady={ready}
             tool={tool}
             penKind={preferences.penStyle}
-            color={previousWriteTool.current === 'highlighter' ? highlighterColor : penColor}
-            width={
-              previousWriteTool.current === 'highlighter'
-                ? preferences.highlighterWidth
-                : preferences.penWidth
-            }
+            color={color}
+            width={width}
             laserWidth={preferences.laserWidth}
             eraserWidth={preferences.eraserWidth}
-            fingerInk={preferences.fingerInk}
+            fingerInk={fingerInk}
             pencilPressure={preferences.pencilPressure}
             pencilTool={pencilTool}
             palmRejection={preferences.palmRejection}
             twoFingerTap={preferences.twoFingerTap}
-            onToggleEraser={selectEraser}
-            trail={false}
+            onToggleEraser={onToggleEraser}
+            trail={trail}
             registerPlayback={noAction}
             fitWidth={false}
             showFooter={false}
-            onInkScaleChange={noAction}
+            onInkScaleChange={onInkScaleChange}
             zoom={zoom}
             setZoom={setZoom}
-            inkClipboard={[]}
+            inkClipboard={inkClipboard}
             inkPriority={inkPriority}
-            pencilDiagnostics={null}
-            onCopyInk={noAction}
-            onInsertPdfVideo={skipVideo}
+            pencilDiagnostics={pencilDiagnostics}
+            onCopyInk={onCopyInk}
+            onInsertPdfVideo={noAction}
             onOpenMedia={noAction}
             onChange={onChange}
             onNavigate={noAction}

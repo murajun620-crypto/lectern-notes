@@ -1790,6 +1790,7 @@ export default function Stage({
       ref={viewport}
       data-testid="stage"
       data-media-focus={mediaFocus ? '' : undefined}
+      inert={suspended}
       onPointerDownCapture={(e) => {
         const target = e.target as Element;
         const wasCoasting = coastSpeed.current > 0;
@@ -1826,6 +1827,7 @@ export default function Stage({
         if (selectedVideo && !target.closest(videoTargets)) setSelectedVideo(null);
         if (selectedMedia && !target.closest(mediaTargets)) setSelectedMedia(null);
         if (
+          canUsePdfLinks &&
           (selectingText ||
             (tool === 'hand' && e.pointerType !== 'pen') ||
             (fingerLinks && e.pointerType === 'touch' && !playingVideo)) &&
@@ -2234,7 +2236,7 @@ export default function Stage({
         }
       }}
       onPointerMove={(e) => {
-        if (tool === 'hand' && e.pointerType === 'mouse' && !e.buttons) {
+        if (canUsePdfLinks && tool === 'hand' && e.pointerType === 'mouse' && !e.buttons) {
           const stage = e.currentTarget;
           const overLink =
             !(e.target as Element).closest(pdfLinkControls) &&
@@ -2313,7 +2315,7 @@ export default function Stage({
         }}
       >
         <canvas ref={inkPreview} className="ink-page-preview" aria-hidden="true" />
-        {!stack.active && canUsePdfLinks && (
+        {!stack.active && (selectingText || canUsePdfLinks) && (
           <PDFTextLayer key={page.id} page={page} scale={fit} selectable={selectingText} />
         )}
         {!stack.active && renderPageMedia(page, fit)}

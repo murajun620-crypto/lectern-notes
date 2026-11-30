@@ -53,16 +53,32 @@ async function drag(page: Page, handle: Locator, dx: number, dy: number) {
 }
 
 async function expectFocusReady(page: Page) {
-  const focus = page.getByTestId('media-focus');
+  const canvas = page.locator('.canvas-area');
+  const focus = canvas.getByTestId('media-focus');
+  const viewport = focus.locator('.media-focus-viewport');
   await expect(focus).toHaveAttribute('data-phase', 'open');
-  await expect(focus.locator('.media-focus-viewport')).toHaveAttribute('data-ready', 'true');
+  await expect(viewport).toHaveAttribute('data-ready', 'true');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  const overlay = (await focus.boundingBox())!;
-  expect(overlay.x).toBe(0);
-  expect(overlay.y).toBe(0);
-  expect(overlay.width).toBe(page.viewportSize()!.width);
-  expect(overlay.height).toBe(page.viewportSize()!.height);
+  const canvasBounds = await canvas.boundingBox();
+  expect(await focus.boundingBox()).toEqual(canvasBounds);
+  expect(await viewport.boundingBox()).toEqual(canvasBounds);
+  await expect(page.locator('.toolbar')).toBeVisible();
   return focus;
+}
+
+async function setPenStyle(page: Page, preset: number, width: number) {
+  const toolbar = page.locator('.toolbar');
+  const swatch = toolbar.getByRole('button', {
+    name: `ペンのカラープリセット${preset}`,
+    exact: true,
+  });
+  const slider = toolbar.getByRole('slider', { name: 'ペンの太さを調整', exact: true });
+  await swatch.tap();
+  await expect(swatch).toHaveAttribute('aria-pressed', 'true');
+  await slider.fill(String(width));
+  await expect(slider).toHaveValue(String(width));
+  const color = await toolbar.getByLabel('ペンの色', { exact: true }).inputValue();
+  return { swatch, slider, style: { tool: 'pen', color, width } };
 }
 
 async function pauseZoomAnimation(page: Page) {
@@ -173,6 +189,7 @@ test('a PNG zooms directly from its thumbnail and keeps Pencil notes through ret
   const before = (await storedProject(page)).pages[0].media![0];
   await page.getByLabel('表示倍率').selectOption('1.5');
   const originalView = await card.boundingBox();
+  const originalCanvas = await page.locator('.canvas-area').boundingBox();
   const thumbnail = card.getByRole('button', { name: '画像を拡大', exact: true });
   const origin = (await thumbnail.boundingBox())!;
   await pauseZoomAnimation(page);
@@ -186,18 +203,24 @@ test('a PNG zooms directly from its thumbnail and keeps Pencil notes through ret
   expect(expansion.middle.width).toBeGreaterThan(expansion.first.width);
   expect(expansion.last.width).toBeGreaterThan(expansion.middle.width);
   await expectFocusReady(page);
+  expect(await focus.boundingBox()).toEqual(originalCanvas);
 
+  const pen = await setPenStyle(page, 2, 8.4);
   await writePencilLine(focus);
   await expectFocusedInk(focus);
-  const undo = focus.getByRole('button', { name: '元に戻す', exact: true });
-  await undo.click();
+  const attachmentStrokes = async () =>
+    (await storedProject(page)).pages[0].media?.[0].ink?.strokes;
+  // Wait for the first autosave so touch Undo runs after Pencil's palm rejection interval.
+  await expect.poll(async () => (await attachmentStrokes())?.length).toBe(1);
+  const toolbar = page.locator('.toolbar');
+  await toolbar.getByRole('button', { name: '元に戻す', exact: true }).tap();
   await expectFocusedInk(focus, false);
-  await focus.getByRole('button', { name: 'やり直す', exact: true }).click();
+  await expect.poll(async () => (await attachmentStrokes())?.length).toBe(0);
+  await toolbar.getByRole('button', { name: 'やり直す', exact: true }).tap();
   await expectFocusedInk(focus);
-  await expect
-    .poll(async () => (await storedProject(page)).pages[0].media?.[0].ink?.strokes.length)
-    .toBe(1);
+  await expect.poll(async () => (await attachmentStrokes())?.length).toBe(1);
   const ink = (await storedProject(page)).pages[0].media![0].ink!;
+  expect(ink.strokes[0]).toMatchObject(pen.style);
   expect(ink.strokes[0].points[0].x / ink.width).toBeCloseTo(0.25, 2);
   expect(ink.strokes[0].points[0].y / ink.height).toBeCloseTo(0.56, 2);
 
@@ -212,6 +235,8 @@ test('a PNG zooms directly from its thumbnail and keeps Pencil notes through ret
   expect(await card.boundingBox()).toEqual(originalView);
   await expect(page.getByLabel('ページ番号')).toHaveValue('1');
   await expect(page.getByLabel('表示倍率')).toHaveValue('1.5');
+  await expect(pen.swatch).toHaveAttribute('aria-pressed', 'true');
+  await expect(pen.slider).toHaveValue('8.4');
   expect((await storedProject(page)).pages[0].strokes).toHaveLength(0);
   await expect(card.locator('.media-thumbnail-ink')).toBeVisible();
 
@@ -291,18 +316,22 @@ test('a selected landscape PDF page keeps its Pencil notes separate in both lect
   const focus = await expectFocusReady(page);
   const paper = (await focus.getByTestId('pdf-page').boundingBox())!;
   expect(paper.width / paper.height).toBeCloseTo(2, 2);
+  const pen = await setPenStyle(page, 3, 5.6);
   await writePencilLine(focus);
   await expectFocusedInk(focus);
   await expect
     .poll(async () => (await storedProject(page)).pages[1].media?.[0].ink?.strokes.length)
     .toBe(1);
   const ink = (await storedProject(page)).pages[1].media![0].ink!;
+  expect(ink.strokes[0]).toMatchObject(pen.style);
   expect(ink.width / ink.height).toBeCloseTo(2, 2);
   expect((await storedProject(page)).pages[1].strokes).toHaveLength(0);
   const back = focus.getByRole('button', { name: '元のページに戻る', exact: true });
   await back.click();
   await expect(focus).toHaveCount(0);
   await expect(page.getByLabel('ページ番号')).toHaveValue('2');
+  await expect(pen.swatch).toHaveAttribute('aria-pressed', 'true');
+  await expect(pen.slider).toHaveValue('5.6');
 
   await page.getByRole('button', { name: '前のページ', exact: true }).click();
   await expect(page.getByLabel('ページ番号')).toHaveValue('1');

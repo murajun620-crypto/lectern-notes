@@ -1,12 +1,7 @@
 .media-focus {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: 100;
-  display: flex;
-  flex-direction: column;
-  height: var(--app-height, 100dvh);
-  padding: var(--safe-area-top, 0px) env(safe-area-inset-right, 0px)
-    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  z-index: 14;
   overflow: hidden;
   overscroll-behavior: none;
 }
@@ -15,43 +10,34 @@
   inset: 0;
   background: #14201e;
 }
-.media-focus-toolbar {
-  position: relative;
+.media-focus-back {
+  position: absolute;
   z-index: 2;
-  flex: none;
-  min-height: 48px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  justify-content: space-between;
-  padding: 2px 8px;
-  color: #f3f6f3;
-}
-.media-focus-tools {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-.media-focus-toolbar button {
+  top: 8px;
+  left: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 8px;
-  border-radius: 6px;
+  padding: 0 10px;
+  background: #fff;
+  color: var(--green);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 2px 6px #13262119;
+  font-size: 12px;
   white-space: nowrap;
 }
-.media-focus-toolbar button[aria-pressed='true'] {
-  background: #5d8c82;
-  color: #fff;
+.media-focus-back:disabled {
+  visibility: hidden;
 }
 .media-focus-viewport {
-  position: relative;
-  flex: 1 1 0;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   overflow: hidden;
+  isolation: isolate;
 }
 .media-focus-viewport[data-ready='false'] {
   visibility: hidden;
@@ -65,7 +51,7 @@
   box-shadow: none;
 }
 .media-focus-zoom-layer {
-  position: fixed;
+  position: absolute;
   z-index: 1;
   pointer-events: none;
   background: #fff;
@@ -93,16 +79,4 @@
   background: #412721;
   color: #fff;
   border-radius: 6px;
-}
-@media (max-width: 445px) {
-  .media-focus-toolbar button {
-    min-width: 40px;
-  }
-  .media-focus-back span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
 }
