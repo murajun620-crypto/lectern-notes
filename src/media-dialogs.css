@@ -29,9 +29,9 @@
 }
 .media-page-choices {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(92px, 100%), 1fr));
-  gap: 4px;
-  max-height: 148px;
+  grid-template-columns: repeat(auto-fill, minmax(min(96px, 100%), 1fr));
+  gap: 6px;
+  max-height: clamp(134px, 29dvh, 270px);
   padding: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -39,17 +39,64 @@
   border-radius: 7px;
 }
 .media-page-choice {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 44px;
-  padding: 0 5px;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px;
   font-size: 12px;
+  border: 1px solid transparent;
   border-radius: 5px;
   cursor: pointer;
 }
 .media-page-choice:has(input:checked) {
   background: #e8ece7;
+  border-color: #6c9c64;
+}
+.media-page-choice:has(input:focus-visible) {
+  outline: 2px solid #6c9c64;
+  outline-offset: 1px;
+}
+.media-choice-thumbnail {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1 / 1.08;
+  overflow: hidden;
+  text-align: center;
+  background: #eef2eb;
+  border-radius: 4px;
+}
+.media-choice-thumbnail img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 3px;
+  object-fit: contain;
+}
+.media-choice-error {
+  padding: 4px;
+  color: #586d60;
+  font-size: 11px;
+}
+.media-choice-check {
+  position: absolute;
+  inset: 4px auto auto 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 1px 4px #152f2b30;
+}
+.media-choice-check input {
+  margin: 0;
+  cursor: inherit;
+}
+.media-choice-number {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .media-page-picker {
   display: flex;
@@ -68,8 +115,9 @@
 }
 .media-choice-preview {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   place-items: center;
-  min-height: 80px;
+  height: clamp(80px, 34dvh, 260px);
   background: #e8ece7;
   border-radius: 8px;
   overflow: hidden;
@@ -79,6 +127,9 @@
   width: auto;
   max-width: 100%;
   height: auto;
-  max-height: min(34dvh, 260px);
+  max-height: 100%;
   object-fit: contain;
+}
+.media-page-selection ~ .media-choice-preview {
+  height: clamp(80px, 24dvh, 220px);
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import {
@@ -48,17 +48,34 @@ function usePreview(load: (signal: AbortSignal) => Promise<Blob>) {
   return result?.load === load ? result : undefined;
 }
 
-function PreviewImage({
-  load,
-  name,
+function PdfPageImage({
+  document,
+  pageNumber,
+  thumbnail = false,
 }: {
-  load: (signal: AbortSignal) => Promise<Blob>;
-  name: string;
+  document: PDFDocumentProxy;
+  pageNumber: number;
+  thumbnail?: boolean;
 }) {
+  const maxEdge = thumbnail ? 192 : 640;
+  const load = useCallback(
+    async (signal: AbortSignal) =>
+      mediaPdfImage(await document.getPage(pageNumber), maxEdge, signal),
+    [document, maxEdge, pageNumber],
+  );
   const preview = usePreview(load);
-  return preview?.url ? (
-    <img src={preview.url} alt={name} />
-  ) : preview?.error ? (
+  if (preview?.url) {
+    return (
+      <img
+        src={preview.url}
+        alt={thumbnail ? '' : `PDFの${pageNumber}ページ目`}
+        draggable={false}
+      />
+    );
+  }
+  if (thumbnail)
+    return preview?.error ? <span className="media-choice-error">プレビューなし</span> : null;
+  return preview?.error ? (
     <p className="field-error" role="alert">
       {preview.error}
     </p>
@@ -66,6 +83,49 @@ function PreviewImage({
     <p role="status" className="subtle">
       表示を準備中…
     </p>
+  );
+}
+
+function PdfPageChoice({
+  document,
+  pageNumber,
+  checked,
+  onChange,
+}: {
+  document: PDFDocumentProxy;
+  pageNumber: number;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const tile = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const target = tile.current;
+    if (!target) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      setVisible(true);
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <label className="media-page-choice">
+      <span className="media-choice-thumbnail" ref={tile}>
+        {visible && <PdfPageImage document={document} pageNumber={pageNumber} thumbnail />}
+        <span className="media-choice-check">
+          <input
+            type="checkbox"
+            checked={checked}
+            aria-label={`${pageNumber}ページ目`}
+            onChange={(event) => onChange(event.currentTarget.checked)}
+          />
+        </span>
+      </span>
+      <span className="media-choice-number">{pageNumber}ページ目</span>
+    </label>
   );
 }
 
@@ -218,23 +278,21 @@ export function MediaInsertForm({
                   { length: lastChoice - firstChoice + 1 },
                   (_, i) => firstChoice + i,
                 ).map((number) => (
-                  <label className="media-page-choice" key={number}>
-                    <input
-                      type="checkbox"
-                      checked={selectedPages.has(number)}
-                      onChange={(event) => {
-                        const checked = event.currentTarget.checked;
-                        setSelectedPages((current) => {
-                          const next = new Set(current);
-                          if (checked) next.add(number);
-                          else next.delete(number);
-                          return next;
-                        });
-                        setPageText(String(number));
-                      }}
-                    />
-                    {number}ページ目
-                  </label>
+                  <PdfPageChoice
+                    key={number}
+                    document={chosen.document}
+                    pageNumber={number}
+                    checked={selectedPages.has(number)}
+                    onChange={(checked) => {
+                      setSelectedPages((current) => {
+                        const next = new Set(current);
+                        if (checked) next.add(number);
+                        else next.delete(number);
+                        return next;
+                      });
+                      setPageText(String(number));
+                    }}
+                  />
                 ))}
               </div>
             </fieldset>
@@ -272,7 +330,11 @@ export function MediaInsertForm({
               <ChevronRight size={18} />
             </button>
           </div>
-          {valid && <PdfChoicePreview document={chosen.document} pageNumber={pageNumber} />}
+          {valid && (
+            <div className="media-choice-preview">
+              <PdfPageImage document={chosen.document} pageNumber={pageNumber} />
+            </div>
+          )}
         </>
       )}
       {error && (
@@ -289,23 +351,5 @@ export function MediaInsertForm({
         </button>
       </div>
     </form>
-  );
-}
-
-function PdfChoicePreview({
-  document,
-  pageNumber,
-}: {
-  document: PDFDocumentProxy;
-  pageNumber: number;
-}) {
-  const load = useCallback(
-    async (signal: AbortSignal) => mediaPdfImage(await document.getPage(pageNumber), 640, signal),
-    [document, pageNumber],
-  );
-  return (
-    <div className="media-choice-preview">
-      <PreviewImage load={load} name={`PDFの${pageNumber}ページ目`} />
-    </div>
   );
 }

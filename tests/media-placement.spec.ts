@@ -448,15 +448,42 @@ test('selected nonadjacent PDF pages turn in source order and keep separate Penc
   await expect(page.getByLabel('ページ番号')).toHaveValue('2');
   await page.getByLabel('表示倍率').selectOption('1.5');
   const picker = await openMediaPicker(page);
-  await choosePdf(picker, [
+  const sizes: [number, number][] = [
     [400, 600],
     [450, 450],
     [600, 300],
-  ]);
+  ];
+  await choosePdf(picker, sizes);
+  const choices = picker.locator('.media-choice-thumbnail');
+  await expect(choices).toHaveCount(sizes.length);
+  for (const [index, [width, height]] of sizes.entries()) {
+    const tile = choices.nth(index);
+    const image = tile.locator('img');
+    await expectImageLoaded(image);
+    expect(
+      await image.evaluate(
+        (element: HTMLImageElement) => element.naturalWidth / element.naturalHeight,
+      ),
+    ).toBeCloseTo(width / height, 1);
+
+    const checkbox = tile.getByRole('checkbox', { name: `${index + 1}ページ目`, exact: true });
+    const frame = (await tile.boundingBox())!;
+    const check = (await checkbox.boundingBox())!;
+    expect(check.x).toBeGreaterThanOrEqual(frame.x);
+    expect(check.y).toBeGreaterThanOrEqual(frame.y);
+    expect(check.x - frame.x).toBeLessThanOrEqual(20);
+    expect(check.y - frame.y).toBeLessThanOrEqual(20);
+    expect(check.x + check.width).toBeLessThanOrEqual(frame.x + frame.width);
+    expect(check.y + check.height).toBeLessThanOrEqual(frame.y + frame.height);
+  }
+
   const first = picker.getByRole('checkbox', { name: '1ページ目', exact: true });
+  const last = picker.getByRole('checkbox', { name: '3ページ目', exact: true });
   await first.uncheck();
-  await picker.getByRole('checkbox', { name: '3ページ目', exact: true }).check();
-  await first.check();
+  await last.tap();
+  await expect(last).toBeChecked();
+  await first.click();
+  await expect(first).toBeChecked();
   await expect(picker.getByRole('checkbox', { name: '2ページ目', exact: true })).not.toBeChecked();
   await picker.getByRole('button', { name: 'このページに配置', exact: true }).click();
 
