@@ -329,6 +329,7 @@ export default function MediaFocus({
         {frame && (
           <Stage
             mediaFocus
+            onSwipeDown={close}
             page={frame}
             onMediaReady={ready}
             tool={tool}

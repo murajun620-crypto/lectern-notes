@@ -8,7 +8,6 @@
 .media-focus-matte {
   position: absolute;
   inset: 0;
-  background: #14201e;
 }
 .media-focus-back {
   position: absolute;
@@ -45,7 +44,6 @@
 .media-focus-viewport .stage {
   width: 100%;
   height: 100%;
-  background: #14201e;
 }
 .media-focus-viewport .pdf-backdrop {
   box-shadow: none;

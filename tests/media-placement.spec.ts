@@ -66,6 +66,61 @@ async function expectFocusReady(page: Page) {
   return focus;
 }
 
+function stageBackground(locator: Locator) {
+  return locator.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return [style.backgroundColor, style.backgroundImage, style.backgroundSize];
+  });
+}
+
+async function swipeFinger(stage: Locator, dy: number, input: 'pointer' | 'touch') {
+  await stage.evaluate(
+    (element: HTMLElement, { dy, input }) => {
+      const box = element.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height * 0.4;
+      const send = (phase: 'start' | 'move' | 'end', offset: number) => {
+        const contact = { clientX: x, clientY: y + offset };
+        if (input === 'pointer') {
+          const name =
+            phase === 'start' ? 'pointerdown' : phase === 'end' ? 'pointerup' : 'pointermove';
+          element.dispatchEvent(
+            new PointerEvent(name, {
+              ...contact,
+              bubbles: true,
+              cancelable: true,
+              pointerId: 9,
+              pointerType: 'touch',
+              isPrimary: true,
+              buttons: phase === 'end' ? 0 : 1,
+            }),
+          );
+        } else {
+          const touch = { ...contact, identifier: 9 };
+          const event = new Event(`touch${phase}`, { bubbles: true, cancelable: true });
+          Object.defineProperties(event, {
+            touches: { value: phase === 'end' ? [] : [touch] },
+            changedTouches: { value: [touch] },
+          });
+          element.dispatchEvent(event);
+        }
+      };
+      // Synthetic events have no active native pointer to capture.
+      const capture = element.setPointerCapture;
+      element.setPointerCapture = () => {};
+      try {
+        send('start', 0);
+        send('move', dy / 2);
+        send('move', dy);
+        send('end', dy);
+      } finally {
+        element.setPointerCapture = capture;
+      }
+    },
+    { dy, input },
+  );
+}
+
 async function setPenStyle(page: Page, preset: number, width: number) {
   const toolbar = page.locator('.toolbar');
   const swatch = toolbar.getByRole('button', {
@@ -190,12 +245,14 @@ test('a PNG zooms directly from its thumbnail and keeps Pencil notes through ret
   await page.getByLabel('表示倍率').selectOption('1.5');
   const originalView = await card.boundingBox();
   const originalCanvas = await page.locator('.canvas-area').boundingBox();
+  const originalBackground = await stageBackground(page.getByTestId('stage'));
   const thumbnail = card.getByRole('button', { name: '画像を拡大', exact: true });
   const origin = (await thumbnail.boundingBox())!;
   await pauseZoomAnimation(page);
   await thumbnail.tap();
   const focus = page.getByTestId('media-focus');
   await expect(focus).toHaveAttribute('data-phase', 'opening');
+  expect(await stageBackground(focus.locator('.media-focus-matte'))).toEqual(originalBackground);
   const expansion = await finishZoomAnimation(focus);
   expect(expansion.first.left).toBeCloseTo(origin.x, 0);
   expect(expansion.first.top).toBeCloseTo(origin.y, 0);
@@ -204,6 +261,8 @@ test('a PNG zooms directly from its thumbnail and keeps Pencil notes through ret
   expect(expansion.last.width).toBeGreaterThan(expansion.middle.width);
   await expectFocusReady(page);
   expect(await focus.boundingBox()).toEqual(originalCanvas);
+  const focusStage = focus.getByTestId('stage');
+  expect(await stageBackground(focusStage)).toEqual(originalBackground);
 
   const pen = await setPenStyle(page, 2, 8.4);
   await writePencilLine(focus);
@@ -225,7 +284,7 @@ test('a PNG zooms directly from its thumbnail and keeps Pencil notes through ret
   expect(ink.strokes[0].points[0].y / ink.height).toBeCloseTo(0.56, 2);
 
   const back = focus.getByRole('button', { name: '元のページに戻る', exact: true });
-  await back.click();
+  await swipeFinger(focusStage, 135, 'pointer');
   await expect(focus).toHaveAttribute('data-phase', 'closing');
   const contraction = await finishZoomAnimation(focus);
   expect(contraction.first.width).toBeGreaterThan(contraction.middle.width);
@@ -314,8 +373,9 @@ test('a selected landscape PDF page keeps its Pencil notes separate in both lect
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await card.getByRole('button', { name: 'PDFページを拡大', exact: true }).tap();
   const focus = await expectFocusReady(page);
-  const paper = (await focus.getByTestId('pdf-page').boundingBox())!;
-  expect(paper.width / paper.height).toBeCloseTo(2, 2);
+  const paper = focus.getByTestId('pdf-page');
+  const fitted = (await paper.boundingBox())!;
+  expect(fitted.width / fitted.height).toBeCloseTo(2, 2);
   const pen = await setPenStyle(page, 3, 5.6);
   await writePencilLine(focus);
   await expectFocusedInk(focus);
@@ -327,7 +387,22 @@ test('a selected landscape PDF page keeps its Pencil notes separate in both lect
   expect(ink.width / ink.height).toBeCloseTo(2, 2);
   expect((await storedProject(page)).pages[1].strokes).toHaveLength(0);
   const back = focus.getByRole('button', { name: '元のページに戻る', exact: true });
-  await back.click();
+  const focusStage = focus.getByTestId('stage');
+  const canvas = (await focusStage.boundingBox())!;
+  const center = { clientX: canvas.x + canvas.width / 2, clientY: canvas.y + canvas.height / 2 };
+  await focusStage.dispatchEvent('wheel', { ...center, deltaY: -600, ctrlKey: true });
+  await expect
+    .poll(async () => (await paper.boundingBox())!.width)
+    .toBeGreaterThan(fitted.width * 2);
+  const zoomed = (await paper.boundingBox())!;
+  await swipeFinger(focusStage, 135, 'touch');
+  await expect(focus).toHaveAttribute('data-phase', 'open');
+  await expect.poll(async () => (await paper.boundingBox())!.y).toBeGreaterThan(zoomed.y + 50);
+  await focusStage.dispatchEvent('wheel', { ...center, deltaY: 600, ctrlKey: true });
+  await expect.poll(async () => (await paper.boundingBox())!.width).toBeCloseTo(fitted.width, 0);
+  await swipeFinger(focusStage, -135, 'touch');
+  await expect(focus).toHaveAttribute('data-phase', 'open');
+  await swipeFinger(focusStage, 135, 'touch');
   await expect(focus).toHaveCount(0);
   await expect(page.getByLabel('ページ番号')).toHaveValue('2');
   await expect(pen.swatch).toHaveAttribute('aria-pressed', 'true');

@@ -139,6 +139,7 @@ type Props = {
   fitWidth: boolean;
   showFooter: boolean;
   mediaFocus?: boolean;
+  onSwipeDown?: () => void;
   suspended?: boolean;
   onMediaReady?: () => void;
   zoom: number;
@@ -182,6 +183,7 @@ export default function Stage({
   fitWidth,
   showFooter,
   mediaFocus = false,
+  onSwipeDown,
   suspended = false,
   onMediaReady,
   zoom,
@@ -338,8 +340,6 @@ export default function Stage({
     id: number;
     x: number;
     y: number;
-    lastX: number;
-    lastY: number;
     pan: { x: number; y: number };
     panning: boolean;
     history: PanHistory;
@@ -1052,9 +1052,20 @@ export default function Stage({
     const ratio = ((p.x - anchor.x) * dx + (p.y - anchor.y) * dy) / (dx * dx + dy * dy || 1);
     return selectionTransform(g.shape, page, anchor, anchor, ratio);
   };
-  const turnBySwipe = (dx: number, dy: number) => {
-    if (
-      mediaFocus ||
+  const finishSwipe = (dx: number, dy: number, startPan: Position) => {
+    if (mediaFocus) {
+      if (
+        !onSwipeDown ||
+        dy < Math.min(80, Math.max(50, size.h * 0.12)) ||
+        dy <= Math.abs(dx) * 1.4 ||
+        stylusContact.current !== null ||
+        gesture.current?.pointerType === 'pen' ||
+        palm.current.blocksNavigation(performance.now(), palmRejection) ||
+        // When zoomed in, let a gesture that started below the top pan the media first.
+        (view.current.zoom > 1 && limit({ ...startPan, y: startPan.y + dy }).y > startPan.y + 2)
+      )
+        return false;
+    } else if (
       stack.active ||
       Math.abs(dx) < Math.min(70, Math.max(40, size.w * 0.08)) ||
       Math.abs(dx) <= Math.abs(dy) * 1.4
@@ -1065,7 +1076,8 @@ export default function Stage({
     swipe.current = null;
     tap.current = null;
     if (interacting.current) commitView();
-    onNavigate(dx < 0 ? 1 : -1);
+    if (mediaFocus) onSwipeDown?.();
+    else onNavigate(dx < 0 ? 1 : -1);
     return true;
   };
   const finishPan = (history: PanHistory | undefined, releasedAt: number) => {
@@ -1585,7 +1597,7 @@ export default function Stage({
         } else if (tool === 'select' && stationary) {
           selectAt(g.start, g.original);
           if (interacting.current) commitView();
-        } else if (!turnBySwipe(dx, dy)) finishPan(g.panHistory, e.timeStamp);
+        } else if (!finishSwipe(dx, dy, g.pan)) finishPan(g.panHistory, e.timeStamp);
       }
       clearInkGesture();
       return;
@@ -2037,7 +2049,7 @@ export default function Stage({
         if (
           e.touches.length !== 1 ||
           nativeTextGesture ||
-          (fingerInk && !selectingText) ||
+          (fingerInk && !selectingText && !(mediaFocus && tool === 'hand')) ||
           interactive ||
           gesture.current?.kind === 'move' ||
           gesture.current?.kind === 'resize' ||
@@ -2068,8 +2080,6 @@ export default function Stage({
           id: t.identifier,
           x: t.clientX,
           y: t.clientY,
-          lastX: t.clientX,
-          lastY: t.clientY,
           pan,
           panning: false,
           history: [{ ...pan, time: e.timeStamp }],
@@ -2181,16 +2191,12 @@ export default function Stage({
           return;
         }
         const t = Array.from(e.touches).find((t) => t.identifier === g.id);
-        if (t) {
-          g.lastX = t.clientX;
-          g.lastY = t.clientY;
-          if (!gesture.current && (stack.active || view.current.zoom > 1 || fitWidth)) {
-            if (!interacting.current) beginView();
-            g.panning = true;
-            const next = limit({ x: g.pan.x + t.clientX - g.x, y: g.pan.y + t.clientY - g.y });
-            moveView(view.current.zoom, next);
-            recordPan(g.history, next, e.timeStamp);
-          }
+        if (t && !gesture.current && (stack.active || view.current.zoom > 1 || fitWidth)) {
+          if (!interacting.current) beginView();
+          g.panning = true;
+          const next = limit({ x: g.pan.x + t.clientX - g.x, y: g.pan.y + t.clientY - g.y });
+          moveView(view.current.zoom, next);
+          recordPan(g.history, next, e.timeStamp);
         }
       }}
       onTouchEnd={(e) => {
@@ -2216,8 +2222,8 @@ export default function Stage({
           if ((g.panning || g.interrupted) && interacting.current) commitView();
           return;
         }
-        const turned = turnBySwipe((t.clientX || g.lastX) - g.x, (t.clientY || g.lastY) - g.y);
-        if (!turned && (g.panning || g.interrupted)) finishPan(g.history, e.timeStamp);
+        const handled = finishSwipe(t.clientX - g.x, t.clientY - g.y, g.pan);
+        if (!handled && (g.panning || g.interrupted)) finishPan(g.history, e.timeStamp);
       }}
       onTouchCancel={(e) => {
         linkPress.current = null;

@@ -1064,6 +1064,9 @@ h3 {
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
+}
+.stage,
+.media-focus-matte {
   background-color: #e8ece7;
   background-image: radial-gradient(#cbd5c744 0.6px, transparent 0.6px);
   background-size: 12px 12px;
