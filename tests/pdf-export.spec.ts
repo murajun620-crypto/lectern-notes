@@ -241,6 +241,157 @@ test('PDF download preserves fine source detail, native JPEGs and aligned ink an
   }
 });
 
+test('the downloaded PDF includes placed images and the selected vector PDF page', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const jpeg = await jpegFixture(page);
+  const png = Buffer.from(
+    await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 36;
+      canvas.height = 18;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#005bff';
+      ctx.fillRect(0, 0, 18, 18);
+      return canvas.toDataURL().split(',')[1];
+    }),
+    'base64',
+  );
+  const source = await PDFDocument.create();
+  source.addPage().drawText('Unselected page');
+  const attachment = source.addPage([180, 120]);
+  attachment.setCropBox(20, 20, 120, 80);
+  attachment.setRotation(degrees(90));
+  attachment.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
+  attachment.drawRectangle({ x: 0, y: 0, width: 180, height: 120, color: rgb(1, 0, 1) });
+  attachment.drawRectangle({ x: 20, y: 20, width: 120, height: 80, color: rgb(1, 1, 1) });
+  attachment.drawRectangle({ x: 26, y: 26, width: 24, height: 18, color: rgb(0, 1, 0) });
+  attachment.drawText('Selected PDF page', { x: 54, y: 65, size: 5 });
+  const project: Project = {
+    id: 'included-media',
+    name: 'Media export',
+    createdAt: 1,
+    updatedAt: 1,
+    currentPage: 0,
+    pages: [
+      {
+        id: 'original-page',
+        width: 145,
+        height: 145,
+        videos: [],
+        strokes: [17, 34].map((y) => ({
+          id: `ink-${y}`,
+          tool: 'pen',
+          color: '#ff0000',
+          width: 5,
+          points: [
+            { x: 1, y, p: 0.5 },
+            { x: 140, y, p: 0.5 },
+          ],
+        })),
+        media: [
+          {
+            id: 'insert-png',
+            assetId: 'png-image',
+            kind: 'image',
+            mimeType: 'image/png',
+            name: 'Transparent',
+            x: -6,
+            y: 8,
+            width: 36,
+            height: 18,
+          },
+          {
+            id: 'insert-jpeg',
+            assetId: 'jpeg-image',
+            kind: 'image',
+            mimeType: 'image/jpeg',
+            name: 'Photo',
+            x: 22,
+            y: 70,
+            width: 48,
+            height: 20,
+          },
+          {
+            id: 'insert-pdf',
+            assetId: 'other-handout',
+            kind: 'pdf',
+            sourcePage: 2,
+            name: 'Lecture slide',
+            x: 78,
+            y: 20,
+            width: 80,
+            height: 120,
+          },
+        ],
+      },
+    ],
+  };
+  const archive = new JSZip();
+  archive.file('project.json', JSON.stringify({ format: 'lectern', version: 3, project }));
+  archive.file('assets/png-image.png', png);
+  archive.file('assets/jpeg-image.jpg', jpeg);
+  archive.file('assets/other-handout.pdf', await source.save());
+  const choosing = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'バックアップを復元', exact: true }).click();
+  await (
+    await choosing
+  ).setFiles({
+    name: 'media.lecture.zip',
+    mimeType: 'application/zip',
+    buffer: await archive.generateAsync({ type: 'nodebuffer' }),
+  });
+  await expect(page.getByTestId('pdf-page')).toBeVisible();
+  await page.locator('.export-menu>summary').click();
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: '書き込み入りPDF', exact: true }).click();
+  const downloaded = await downloading;
+  const output = test.info().outputPath('media.pdf');
+  await downloaded.saveAs(output);
+  const bytes = await readFile(output);
+  const document = await PDFDocument.load(bytes);
+  expect(document.getPageCount()).toBe(1);
+  expect(
+    document.context
+      .enumerateIndirectObjects()
+      .some(
+        ([, object]) => object instanceof PDFRawStream && Buffer.from(object.contents).equals(jpeg),
+      ),
+  ).toBe(true);
+
+  const parsed = await getDocument({
+    data: Uint8Array.from(bytes),
+    standardFontDataUrl: resolve('node_modules/pdfjs-dist/standard_fonts') + sep,
+    isEvalSupported: false,
+  }).promise;
+  try {
+    const pdfPage = await parsed.getPage(1);
+    const text = (await pdfPage.getTextContent()).items
+      .flatMap((item) => ('str' in item ? [item.str] : []))
+      .join(' ');
+    expect(text.trim()).toBe('Selected PDF page');
+    const viewport = pdfPage.getViewport({ scale: 2 });
+    expect([viewport.width, viewport.height]).toEqual([290, 290]);
+    const factory = parsed.canvasFactory as BaseCanvasFactory;
+    const surface = factory.create(viewport.width, viewport.height);
+    try {
+      await pdfPage.render({ viewport, canvasContext: surface.context }).promise;
+      const pixel = (x: number, y: number) =>
+        [...surface.context.getImageData(x * 2, y * 2, 1, 1).data].slice(0, 3);
+      expect(pixel(5, 17)).toEqual([0, 91, 255]);
+      expect(pixel(23, 17)).toEqual([255, 0, 0]);
+      expect(pixel(94, 34)).toEqual([0, 255, 0]);
+      expect(pixel(125, 34)).toEqual([255, 255, 255]);
+      expect(pixel(145 - 1, 28)).toEqual([255, 255, 255]);
+    } finally {
+      factory.destroy(surface);
+    }
+  } finally {
+    await parsed.destroy();
+  }
+});
+
 test('an optional-layer handout exports the displayed layers and keeps new handwriting vector', async ({
   page,
 }) => {

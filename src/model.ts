@@ -29,6 +29,15 @@ export type Video = {
   height: number;
   collapsed?: boolean;
 };
+export type MediaPlacement = {
+  id: string;
+  assetId: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+} & ({ kind: 'image'; mimeType: 'image/png' | 'image/jpeg' } | { kind: 'pdf'; sourcePage: number });
 export type PaperPattern = 'lined' | 'grid';
 export type Page = {
   id: string;
@@ -39,6 +48,7 @@ export type Page = {
   height: number;
   strokes: Stroke[];
   videos: Video[];
+  media?: MediaPlacement[];
 };
 export type Project = {
   id: string;

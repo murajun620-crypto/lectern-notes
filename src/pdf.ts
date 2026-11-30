@@ -6,6 +6,7 @@ import { uid } from './model';
 import type { Page, Project } from './model';
 import { addPdfLink, drawPdfBackground, readVectorSource } from './pdf-background';
 import { drawPdfInk } from './pdf-ink';
+import { createPdfMediaPainter } from './pdf-media';
 import { drawPaperPattern, drawPdfPaperPattern } from './paper-pattern';
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const documents = new Map<string, Promise<pdfjs.PDFDocumentProxy>>();
@@ -116,22 +117,30 @@ export async function renderPage(
 export async function exportPdf(project: Project, progress: (s: string) => void) {
   const doc = await PDFDocument.create();
   const sources = new Map<string, Awaited<ReturnType<typeof readVectorSource>>>();
+  const getSource = async (id: string) => {
+    if (!sources.has(id)) sources.set(id, await readVectorSource(await getAsset(id), doc));
+    return sources.get(id)!;
+  };
+  const paintMedia = createPdfMediaPainter(getSource, getPdf);
+  const pageSourceIds = (page: Page) => [
+    ...(page.assetId ? [page.assetId] : []),
+    ...(page.media ?? []).flatMap((media) => (media.kind === 'pdf' ? [media.assetId] : [])),
+  ];
   const lastPage = new Map<string, number>();
   project.pages.forEach((p, i) => {
-    if (p.assetId) lastPage.set(p.assetId, i);
+    for (const id of pageSourceIds(p)) lastPage.set(id, i);
   });
   for (let i = 0; i < project.pages.length; i++) {
     const pg = project.pages[i];
     progress(`PDFを書き出し中 ${i + 1} / ${project.pages.length}`);
     const out = doc.addPage([pg.width, pg.height]);
     if (pg.assetId) {
-      if (!sources.has(pg.assetId))
-        sources.set(pg.assetId, await readVectorSource(await getAsset(pg.assetId), doc));
       const original = await (await getPdf(pg.assetId)).getPage(pg.sourcePage!);
-      await drawPdfBackground(out, original, sources.get(pg.assetId)!);
-      if (lastPage.get(pg.assetId) === i) sources.delete(pg.assetId);
+      await drawPdfBackground(out, original, await getSource(pg.assetId));
     } else if (pg.paper) drawPdfPaperPattern(out, pg);
     drawPdfInk(out, pg.strokes);
+    if (pg.media?.length) await paintMedia(out, pg.media);
+    for (const id of pageSourceIds(pg)) if (lastPage.get(id) === i) sources.delete(id);
     // Export a clickable link placeholder for videos; editable geometry lives in the backup.
     if (pg.videos.length) {
       for (const v of pg.videos) {

@@ -11,8 +11,9 @@ import type { PointerEvent as ReactPointerEvent, Ref } from 'react';
 import { flushSync } from 'react-dom';
 import { Video as VideoIcon } from 'lucide-react';
 import { clamp, drawLaser, strokeHit, transformStroke, uid } from './model';
-import type { Page, PenKind, Point, Stroke, Tool, Video } from './model';
+import type { MediaPlacement, Page, PenKind, Point, Stroke, Tool, Video } from './model';
 import { renderPage } from './pdf';
+import MediaBox from './MediaBox';
 import VideoBox from './VideoBox';
 import type { RegisterPlayback } from './VideoBox';
 import { effectiveTool, PalmGuard } from './input';
@@ -71,7 +72,10 @@ type PencilContact = {
   lastWasTouch?: boolean;
 };
 const nativePencil = Symbol('native Pencil contact');
-const pdfLinkControls = 'button,a,.video-box,[data-video-control],[data-selection-control]';
+const videoTargets = '.video-box,[data-video-control]';
+const mediaTargets = '.media-box,[data-media-control]';
+const stageControlTargets = `${videoTargets},${mediaTargets},[data-selection-control]`;
+const pdfLinkControls = `button,a,${stageControlTargets}`;
 const pdfLinkTapTime = 500;
 const shapeHoldTime = 600;
 type Pinch = { distance: number; zoom: number; mid: Position; anchor: Position };
@@ -143,6 +147,7 @@ type Props = {
   setZoom: (z: number) => void;
   onChange: (pageId: string, edit: (previous: Page) => Page) => void;
   onInsertPdfVideo: (pageId: string, url: string) => void;
+  onOpenMedia: (placement: MediaPlacement) => void;
   onNavigate: (delta: number) => void;
   onError: (s: string) => void;
 };
@@ -177,6 +182,7 @@ export default function Stage({
   setZoom,
   onChange,
   onInsertPdfVideo,
+  onOpenMedia,
   onNavigate,
   onError,
 }: Props) {
@@ -194,6 +200,7 @@ export default function Stage({
     [selectionPreview, setSelectionPreview] = useState<InkTransform | null>(null),
     [pasteAnchor, setPasteAnchor] = useState<Position | null>(null);
   const [selectedVideo, setSelectedVideo] = useState<string | null>(null);
+  const [selectedMedia, setSelectedMedia] = useState<string | null>(null);
   const [playingVideo, setPlayingVideo] = useState<string | null>(null);
   const selectingText = tool === 'text';
   const fingerLinks = tool === 'pen';
@@ -244,7 +251,10 @@ export default function Stage({
   const closePlayback = useCallback((key: string) => {
     setPlayingVideo((current) => (current === key ? null : current));
   }, []);
-  useEffect(() => setSelectedVideo(null), [page.id, tool]);
+  useEffect(() => {
+    setSelectedVideo(null);
+    setSelectedMedia(null);
+  }, [page.id, tool]);
   useEffect(() => setPlayingVideo(null), [page.id, !!continuousPages]);
   const selectionIds = useMemo(() => new Set(selection), [selection]);
   const selected = useMemo(
@@ -1273,10 +1283,7 @@ export default function Stage({
           !touchType && event.type === 'touchend' && touch.identifier === stylusContact.current;
         if (touchType !== 'stylus' && !knownEnd) continue;
         const target = touch.target ?? event.target;
-        if (
-          target instanceof Element &&
-          !target.closest('.video-box,[data-video-control],[data-selection-control]')
-        ) {
+        if (target instanceof Element && !target.closest(stageControlTargets)) {
           event.preventDefault();
           return;
         }
@@ -1346,7 +1353,7 @@ export default function Stage({
     if (
       !writingWithPencil ||
       (e.target as Element).closest(
-        'button, a, input, select, textarea, .video-box, [data-video-control], [data-ink-resize], [data-selection-control]',
+        `button,a,input,select,textarea,[data-ink-resize],${stageControlTargets}`,
       )
     )
       return;
@@ -1615,12 +1622,49 @@ export default function Stage({
     }
     return true;
   };
-  const renderVideos = (owner: Page, ownerFit: number, offsetY = 0) => {
+  const renderPageMedia = (owner: Page, ownerFit: number, offsetY = 0) => {
     const scale = ownerFit * zoom;
     const left = owner.width / 2 - (size.w / 2 + pan.x) / scale;
     const top = owner.height / 2 - (size.h / 2 + pan.y + offsetY * zoom) / scale;
     const visibleBounds = { left, top, right: left + size.w / scale, bottom: top + size.h / scale };
-    return owner.videos.map((v: Video) => {
+    const placedMedia = owner.media?.map((placement) => {
+      const key = `${owner.id}:${placement.id}`;
+      return (
+        <MediaBox
+          key={`media:${key}`}
+          placement={placement}
+          page={owner}
+          selected={selectedMedia === key}
+          controls={videoControls}
+          scale={scale}
+          zoom={zoom}
+          visibleBounds={visibleBounds}
+          onSelect={() => {
+            setSelectedVideo(null);
+            setSelectedMedia((current) => (current === key ? null : key));
+          }}
+          onOpen={() => {
+            setSelectedMedia(null);
+            setPlayingVideo(null);
+            onOpenMedia(placement);
+          }}
+          onChange={(next) =>
+            onChange(owner.id, (prev) => ({
+              ...prev,
+              media: prev.media?.map((item) => (item.id === placement.id ? next : item)),
+            }))
+          }
+          onDelete={() => {
+            setSelectedMedia(null);
+            onChange(owner.id, (prev) => ({
+              ...prev,
+              media: prev.media?.filter((item) => item.id !== placement.id),
+            }));
+          }}
+        />
+      );
+    });
+    const videos = owner.videos.map((v: Video) => {
       const key = `${owner.id}:${v.id}`;
       return (
         <VideoBox
@@ -1631,7 +1675,10 @@ export default function Stage({
           playing={playingVideo === key}
           playbackKey={key}
           controls={videoControls}
-          onSelect={() => setSelectedVideo(key)}
+          onSelect={() => {
+            setSelectedMedia(null);
+            setSelectedVideo(key);
+          }}
           onDeselect={() => setSelectedVideo(null)}
           onPlay={() => setPlayingVideo(key)}
           onClosePlayback={closePlayback}
@@ -1654,6 +1701,12 @@ export default function Stage({
         />
       );
     });
+    return (
+      <>
+        {placedMedia}
+        {videos}
+      </>
+    );
   };
   const displayScale = fit * zoom;
   const paperOrigin = {
@@ -1701,11 +1754,7 @@ export default function Stage({
         if (selectingText) {
           if (stopCoast()) commitView(false);
         } else if (e.pointerType === 'pen') {
-          if (
-            !writingWithPencil ||
-            target.closest('.video-box,[data-video-control],[data-selection-control]')
-          )
-            preparePencil();
+          if (!writingWithPencil || target.closest(stageControlTargets)) preparePencil();
           palm.current.penDown(e.pointerId, performance.now());
         } else if (
           e.pointerType === 'touch' &&
@@ -1726,12 +1775,12 @@ export default function Stage({
           (e.pointerType !== 'touch' ||
             fingerInk ||
             tool === 'select' ||
-            target.closest('.video-box,[data-video-control],[data-selection-control]'))
+            target.closest(stageControlTargets))
         ) {
           commitView(false);
         }
-        if (selectedVideo && !target.closest('.video-box,[data-video-control]'))
-          setSelectedVideo(null);
+        if (selectedVideo && !target.closest(videoTargets)) setSelectedVideo(null);
+        if (selectedMedia && !target.closest(mediaTargets)) setSelectedMedia(null);
         if (
           (selectingText ||
             (tool === 'hand' && e.pointerType !== 'pen') ||
@@ -1859,9 +1908,7 @@ export default function Stage({
         if (stylus) {
           if (!selectingText) linkPress.current = null;
           const target = e.target as Element;
-          const interactive = target.closest(
-            '.video-box,[data-video-control],[data-selection-control]',
-          );
+          const interactive = target.closest(stageControlTargets);
           if (writingWithPencil && !interactive) {
             startPencil(
               {
@@ -1895,9 +1942,7 @@ export default function Stage({
           (typeof e.touches)[0] & { radiusX?: number; radiusY?: number; touchType?: string }
         >;
         if (contacts.length !== 1) linkPress.current = null;
-        const interactive = (e.target as Element).closest(
-          '.video-box,[data-video-control],[data-selection-control]',
-        );
+        const interactive = (e.target as Element).closest(stageControlTargets);
         if (
           contacts.length === 2 &&
           !interactive &&
@@ -2227,7 +2272,7 @@ export default function Stage({
         {!stack.active && canUsePdfLinks && (
           <PDFTextLayer key={page.id} page={page} scale={fit} selectable={selectingText} />
         )}
-        {!stack.active && renderVideos(page, fit)}
+        {!stack.active && renderPageMedia(page, fit)}
         {loading && (!stack.active || !pdfCanvas.current?.dataset.page) && (
           <div className="pdf-loading">ページを読み込み中…</div>
         )}
@@ -2255,7 +2300,7 @@ export default function Stage({
       {stack.active && (
         <div ref={stack.videoLayer} className="stack-board stack-video-board">
           {stack.nearby
-            .filter((item) => item.page.videos.length)
+            .filter((item) => item.page.videos.length || item.page.media?.length)
             .map((item) => (
               <div
                 key={item.page.id}
@@ -2268,7 +2313,7 @@ export default function Stage({
                   height: item.page.height * item.fit,
                 }}
               >
-                {renderVideos(item.page, item.fit, item.center - stack.active!.center)}
+                {renderPageMedia(item.page, item.fit, item.center - stack.active!.center)}
               </div>
             ))}
         </div>

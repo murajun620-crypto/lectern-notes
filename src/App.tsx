@@ -19,6 +19,7 @@ import {
   FolderOpen,
   Hand,
   Highlighter,
+  ImagePlus,
   LayoutGrid,
   Loader2,
   Maximize,
@@ -45,7 +46,7 @@ import {
   ArrowUpRight,
   CircleAlert,
 } from 'lucide-react';
-import type { Page, PaperPattern, PenKind, Project, Stroke, Tool } from './model';
+import type { MediaPlacement, Page, PaperPattern, PenKind, Project, Stroke, Tool } from './model';
 import {
   blankPage,
   clamp,
@@ -62,10 +63,14 @@ import {
   exportBackup,
   importBackup,
   listProjects,
+  mediaLimitPerPage,
   saveProject,
+  saveProjectWithMedia,
   saveProjectWithPdf,
   setProjectTags,
 } from './storage';
+import { initialMediaRect, type MediaSource } from './media-files';
+import { MediaInsertForm, MediaViewer } from './MediaDialogs';
 import { matchesTag, ProjectTagForm, TagFilter } from './ProjectTags';
 import { PdfShare } from './PdfShare';
 import { demoFile, exportPdf, importPdf, releasePdfs, renderPage } from './pdf';
@@ -118,10 +123,14 @@ function Modal({
   title,
   children,
   onClose,
+  className,
+  closeDisabled = false,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
+  className?: string;
+  closeDisabled?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -131,17 +140,19 @@ function Modal({
   return (
     <dialog
       ref={ref}
+      className={className}
+      aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        if (!closeDisabled) onClose();
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !closeDisabled) onClose();
       }}
     >
       <div className="modal-top">
         <h2>{title}</h2>
-        <IconButton label="閉じる" onClick={onClose}>
+        <IconButton label="閉じる" disabled={closeDisabled} onClick={onClose}>
           <X size={20} />
         </IconButton>
       </div>
@@ -261,6 +272,8 @@ type Dialog =
   | { kind: 'deletePage'; id: string }
   | { kind: 'sharePdf'; file: File }
   | { kind: 'video' }
+  | { kind: 'insertMedia'; pageId: string }
+  | { kind: 'viewMedia'; media: MediaPlacement }
   | { kind: 'help' }
   | null;
 export default function App() {
@@ -432,6 +445,11 @@ export default function App() {
     [jump, setJump] = useState('1');
   const [videoUrl, setVideoUrl] = useState(''),
     [videoError, setVideoError] = useState('');
+  const [mediaSaving, setMediaSaving] = useState(false);
+  const openMedia = useCallback(
+    (media: MediaPlacement) => setDialog({ kind: 'viewMedia', media }),
+    [],
+  );
   const input = useRef<HTMLInputElement>(null),
     backupInput = useRef<HTMLInputElement>(null),
     append = useRef(false),
@@ -600,6 +618,13 @@ export default function App() {
     current.current = updated;
     setProject((base) => (base === p ? updated : base?.id === p.id ? replace(base) : base));
   }, []);
+  const rememberEdit = useCallback((prev: Page) => {
+    const h = history.current.get(prev.id) || { undo: [], redo: [] };
+    h.undo.push(prev);
+    if (h.undo.length > 60) h.undo.shift();
+    h.redo = [];
+    history.current.set(prev.id, h);
+  }, []);
   const changePage = useCallback(
     (id: string, edit: (prev: Page) => Page) => {
       const p = current.current;
@@ -609,14 +634,10 @@ export default function App() {
       const next = edit(prev);
       if (next === prev) return;
       setSaved(false);
-      const h = history.current.get(id) || { undo: [], redo: [] };
-      h.undo.push(prev);
-      if (h.undo.length > 60) h.undo.shift();
-      h.redo = [];
-      history.current.set(id, h);
+      rememberEdit(prev);
       replacePage(p, next);
     },
-    [replacePage],
+    [rememberEdit, replacePage],
   );
   const navigate = useCallback((delta: number) => {
     setRestoreLocation(null);
@@ -852,6 +873,54 @@ export default function App() {
     }
     setDialog(null);
     setTool('hand');
+  };
+  const insertMedia = async (pageId: string, prepare: () => Promise<MediaSource>) => {
+    setMediaSaving(true);
+    try {
+      const source = await prepare();
+      await flush();
+      const base = current.current;
+      const target = base?.pages.find((item) => item.id === pageId);
+      if (!base || !target) throw new Error('配置先のページが見つかりません。');
+      if ((target.media?.length ?? 0) >= mediaLimitPerPage) {
+        throw new Error(`1ページに配置できる画像・PDFは${mediaLimitPerPage}点までです。`);
+      }
+      const { data, width: _width, height: _height, ...content } = source;
+      const placement: MediaPlacement = {
+        ...content,
+        id: uid(),
+        assetId: uid(),
+        ...initialMediaRect(target, source),
+      };
+      const append = (p: Project) => ({
+        ...p,
+        updatedAt: Date.now(),
+        pages: p.pages.map((item) =>
+          item.id === pageId ? { ...item, media: [...(item.media ?? []), placement] } : item,
+        ),
+      });
+      const next = append(base);
+      const write = queue.current.then(() =>
+        saveProjectWithMedia(next, { id: placement.assetId, data }),
+      );
+      queue.current = write.then(
+        () => undefined,
+        () => undefined,
+      );
+      await write;
+      savedSnapshot.current = next;
+      const active = current.current;
+      const activePage = active?.pages.find((item) => item.id === pageId);
+      if (active?.id === base.id && activePage) {
+        rememberEdit(activePage);
+        const updated = active === base ? next : append(active);
+        current.current = updated;
+        setProject((p) => (p === active ? updated : p?.id === base.id ? append(p) : p));
+      }
+      setDialog(null);
+    } finally {
+      setMediaSaving(false);
+    }
   };
   const h = page ? history.current.get(page.id) : undefined;
   const visibleProjects = useMemo(() => {
@@ -1497,6 +1566,12 @@ export default function App() {
                 <FilePlus2 size={21} />
               </summary>
               <div className="dropdown insert-page-dropdown">
+                <button
+                  type="button"
+                  onClick={() => page && setDialog({ kind: 'insertMedia', pageId: page.id })}
+                >
+                  <ImagePlus size={17} /> 画像・PDFページを配置
+                </button>
                 <fieldset className="paper-options">
                   <legend>用紙</legend>
                   <div className="paper-option-list">
@@ -1724,6 +1799,7 @@ export default function App() {
                         <span>
                           {String(i + 1).padStart(2, '0')}
                           {pg.videos.length > 0 && <Video size={12} />}
+                          {!!pg.media?.length && <ImagePlus size={12} />}
                         </span>
                       </button>
                       <div className="page-actions">
@@ -1798,6 +1874,7 @@ export default function App() {
                   pencilDiagnostics={pencilDiagnostics}
                   onCopyInk={setInkClipboard}
                   onInsertPdfVideo={insertVideoOnPage}
+                  onOpenMedia={openMedia}
                   onChange={changePage}
                   onNavigate={navigate}
                   onError={setError}
@@ -1961,6 +2038,28 @@ export default function App() {
           </form>
         </Modal>
       )}
+      {dialog?.kind === 'insertMedia' && (
+        <Modal
+          title="画像・PDFページを配置"
+          closeDisabled={mediaSaving}
+          onClose={() => setDialog(null)}
+        >
+          <MediaInsertForm
+            saving={mediaSaving}
+            onInsert={(prepare) => insertMedia(dialog.pageId, prepare)}
+            onCancel={() => setDialog(null)}
+          />
+        </Modal>
+      )}
+      {dialog?.kind === 'viewMedia' && (
+        <Modal
+          title={dialog.media.name}
+          className="media-view-dialog"
+          onClose={() => setDialog(null)}
+        >
+          <MediaViewer media={dialog.media} onClose={() => setDialog(null)} />
+        </Modal>
+      )}
       {tagging && (
         <Modal title="科目・年度を編集" onClose={() => setDialog(null)}>
           <ProjectTagForm
@@ -2083,7 +2182,10 @@ export default function App() {
             <p>
               ツールバーの「ページを挿入」で、無地・横罫・方眼から用紙を選べます。表示しているページの前か後ろに、同じ大きさ・向きで挿入します。
             </p>
-            <h3>動画で伝える</h3>
+            <h3>画像・PDF・動画を配置する</h3>
+            <p>
+              「ページを挿入」から「画像・PDFページを配置」を選ぶと、今の用紙の上にサムネイルを置けます。サムネイルを押すと拡大でき、「元のページに戻る」で続きを表示します。サムネイル横の「…」で配置を変更できます。
+            </p>
             <p>
               「移動」または「本文選択」でPDF内のYouTubeリンクを押し、「YouTube動画を挿入」を選ぶと、そのページに動画を追加できます。「ペン」を選んでいるときも、指でリンクを短くタップすると挿入ボタンが出ます。URLをコピーして「動画を挿入」の入力欄に貼り付ける方法も使えます。
             </p>
@@ -2099,7 +2201,7 @@ export default function App() {
             </p>
             <h3>PDFの書き出し</h3>
             <p>
-              元のPDFの文字・図を保って筆記を重ね、動画は再生リンク付きの枠として書き出します。対応端末では「書き出す
+              元のPDFの文字・図を保って筆記や配置した画像・PDFページを重ね、動画は再生リンク付きの枠として書き出します。対応端末では「書き出す
               →
               PDFファイルを共有」からPDFそのものを渡せます。保存したPDFは「ファイル」アプリからも共有できます。別の端末でも編集を続けるには「プロジェクトを保存」を使ってください。
             </p>

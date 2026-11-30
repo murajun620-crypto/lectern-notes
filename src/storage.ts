@@ -2,7 +2,7 @@ import { openDB } from 'idb';
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
 import JSZip from 'jszip';
 import { isPenKind, uid } from './model';
-import type { Project, Page } from './model';
+import type { MediaPlacement, Project, Page } from './model';
 import { videoPlacementBounds } from './video-layout';
 let connection: ReturnType<typeof openDB> | undefined;
 function db() {
@@ -115,26 +115,30 @@ export async function setProjectTags(id: string, tags: Pick<Project, 'subject' |
     await store.put({ ...project, ...tags, updatedAt: Date.now() });
   });
 }
-export function saveProjectWithPdf(project: Project, asset: { id: string; data: ArrayBuffer }) {
-  return writeTransaction('PDFと教材を保存できませんでした', ['assets', 'projects'], async (tx) => {
+type ProjectAsset = { id: string; data: ArrayBuffer };
+
+function saveProjectWithAsset(project: Project, asset: ProjectAsset, action: string) {
+  return writeTransaction(action, ['assets', 'projects'], async (tx) => {
     await tx.objectStore('assets').put(asset.data, asset.id);
     await tx.objectStore('projects').put(project);
   });
 }
+export const saveProjectWithPdf = (project: Project, asset: ProjectAsset) =>
+  saveProjectWithAsset(project, asset, 'PDFと教材を保存できませんでした');
+export const saveProjectWithMedia = (project: Project, asset: ProjectAsset) =>
+  saveProjectWithAsset(project, asset, '挿入ファイルと教材を保存できませんでした');
 export const getAsset = async (id: string): Promise<ArrayBuffer> => {
-  const a = await withStorage('元のPDFを読み込めませんでした', (database) =>
+  const a = await withStorage('教材のファイルを読み込めませんでした', (database) =>
     database.get('assets', id),
   );
-  if (!a) throw new Error('PDFデータが見つかりません。バックアップから復元してください。');
+  if (!a) throw new Error('教材のファイルが見つかりません。バックアップから復元してください。');
   return a;
 };
 export async function deleteProject(id: string) {
   await writeTransaction('教材を削除できませんでした', ['projects', 'assets'], async (tx) => {
     await tx.objectStore('projects').delete(id);
     const projects: Project[] = await tx.objectStore('projects').getAll();
-    const used = new Set(
-      projects.flatMap((p) => p.pages.flatMap((page) => (page.assetId ? [page.assetId] : []))),
-    );
+    const used = new Set(projects.flatMap((project) => [...projectAssets(project).keys()]));
     for (const key of await tx.objectStore('assets').getAllKeys())
       if (!used.has(String(key))) await tx.objectStore('assets').delete(key);
   });
@@ -148,16 +152,48 @@ export function download(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 type ArchiveFormat = 'lectern' | 'lectern-project';
+type AssetExtension = 'pdf' | 'png' | 'jpg';
 export const projectFileSignature = 'LECTERN/1\n';
 const fileSizeLimit = 500 * 1024 * 1024;
-function assetIds(project: Project) {
-  return new Set(project.pages.flatMap((pg) => (pg.assetId ? [pg.assetId] : [])));
+export const mediaLimitPerPage = 100;
+
+function mediaExtension(media: MediaPlacement): AssetExtension {
+  if (media.kind === 'pdf') return 'pdf';
+  return media.mimeType === 'image/png' ? 'png' : 'jpg';
+}
+
+function projectAssets(project: Project) {
+  const assets = new Map<string, AssetExtension>();
+  const add = (id: string, extension: AssetExtension) => {
+    const existing = assets.get(id);
+    if (existing && existing !== extension) throw new Error('ファイルの種類が一致しません。');
+    assets.set(id, extension);
+  };
+  for (const page of project.pages) {
+    if (page.assetId) add(page.assetId, 'pdf');
+    for (const media of page.media ?? []) add(media.assetId, mediaExtension(media));
+  }
+  return assets;
+}
+
+function rebasePageAssets(page: Page, assetIds: Map<string, string>): Page {
+  const rebase = (id: string) => assetIds.get(id) ?? id;
+  return {
+    ...page,
+    ...(page.assetId && { assetId: rebase(page.assetId) }),
+    ...(page.media && {
+      media: page.media.map((media) => ({ ...media, assetId: rebase(media.assetId) })),
+    }),
+  };
 }
 async function exportArchive(p: Project, format: ArchiveFormat) {
   const zip = new JSZip();
-  const version = format === 'lectern' ? 2 : 1;
+  const baseVersion = format === 'lectern' ? 2 : 1;
+  const version = baseVersion + Number(p.pages.some((page) => Boolean(page.media?.length)));
   zip.file('project.json', JSON.stringify({ format, version, project: p }));
-  for (const id of assetIds(p)) zip.file(`assets/${id}.pdf`, await getAsset(id));
+  for (const [id, extension] of projectAssets(p)) {
+    zip.file(`assets/${id}.${extension}`, await getAsset(id));
+  }
   if (format === 'lectern') return zip.generateAsync({ type: 'blob', compression: 'STORE' });
   // JSZip's normal Blob output first concatenates every byte into a single Uint8Array.
   // Let the browser assemble the signed file directly from chunks on memory-limited iPads.
@@ -192,6 +228,8 @@ export const exportBackup = (p: Project) => exportArchive(p, 'lectern');
 export const exportProjectFile = (p: Project) => exportArchive(p, 'lectern-project');
 const finite = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+const safeId = /^[\w-]{1,80}$/;
+const sourcePageNumber = (value: unknown) => finite(value, 1, 20000) && Number.isInteger(value);
 export function validateProject(p: unknown): asserts p is Project {
   const fail = () => {
     throw new Error('バックアップのデータ形式が不正です。');
@@ -233,9 +271,8 @@ export function validateProject(p: unknown): asserts p is Project {
     if (
       pg.assetId !== undefined &&
       (typeof pg.assetId !== 'string' ||
-        !/^[\w-]{1,80}$/.test(pg.assetId) ||
-        !finite(pg.sourcePage, 1, 20000) ||
-        !Number.isInteger(pg.sourcePage))
+        !safeId.test(pg.assetId) ||
+        !sourcePageNumber(pg.sourcePage))
     )
       return fail();
     for (const s of pg.strokes) {
@@ -319,7 +356,36 @@ export function validateProject(p: unknown): asserts p is Project {
         v.y + v.height > videoBounds.bottom + 1
       )
         return fail();
+    if (pg.media !== undefined) {
+      if (!Array.isArray(pg.media) || pg.media.length > mediaLimitPerPage) return fail();
+      const mediaIds = new Set<string>();
+      for (const item of pg.media) {
+        if (
+          !item ||
+          typeof item.id !== 'string' ||
+          !safeId.test(item.id) ||
+          mediaIds.has(item.id) ||
+          typeof item.assetId !== 'string' ||
+          !safeId.test(item.assetId) ||
+          typeof item.name !== 'string' ||
+          !item.name.trim() ||
+          item.name.length > 200 ||
+          !finite(item.x, videoBounds.left, videoBounds.right) ||
+          !finite(item.y, videoBounds.top, videoBounds.bottom) ||
+          !finite(item.width, Number.MIN_VALUE, pg.width) ||
+          !finite(item.height, Number.MIN_VALUE, pg.height) ||
+          item.x + item.width > videoBounds.right + 1 ||
+          item.y + item.height > videoBounds.bottom + 1 ||
+          (item.kind === 'image'
+            ? item.mimeType !== 'image/png' && item.mimeType !== 'image/jpeg'
+            : item.kind !== 'pdf' || !sourcePageNumber(item.sourcePage))
+        )
+          return fail();
+        mediaIds.add(item.id);
+      }
+    }
   }
+  projectAssets(q);
 }
 async function readArchive(file: File, format: ArchiveFormat) {
   if (file.size > fileSizeLimit) throw new Error('ファイルは500 MB以下にしてください。');
@@ -342,7 +408,7 @@ async function readArchive(file: File, format: ArchiveFormat) {
   const meta = zip.file('project.json');
   if (!meta) throw new Error('Lecternの資料データが見つかりません。');
   const raw = JSON.parse(await meta.async('string'));
-  const versions = format === 'lectern' ? [1, 2] : [1];
+  const versions = format === 'lectern' ? [1, 2, 3] : [1, 2];
   if (!raw || raw.format !== format || !versions.includes(raw.version))
     throw new Error(
       format === 'lectern'
@@ -352,26 +418,33 @@ async function readArchive(file: File, format: ArchiveFormat) {
   validateProject(raw.project);
   return { project: raw.project as Project, zip };
 }
-async function readPdfAsset(zip: JSZip, assetId: string) {
-  const entry = zip.file(`assets/${assetId}.pdf`);
-  if (!entry) throw new Error('ファイル内のPDFが不足しています。');
+async function readProjectAsset(zip: JSZip, assetId: string, extension: AssetExtension) {
+  const entry = zip.file(`assets/${assetId}.${extension}`);
+  const type = extension === 'pdf' ? 'PDF' : '画像';
+  if (!entry) throw new Error(`ファイル内の${type}が不足しています。`);
   const data = await entry.async('arraybuffer');
-  if (
-    !new TextDecoder()
-      .decode(new Uint8Array(data, 0, Math.min(1024, data.byteLength)))
-      .includes('%PDF-')
-  )
-    throw new Error('ファイル内のPDFが不正です。');
+  const header = new Uint8Array(data, 0, Math.min(1024, data.byteLength));
+  const startsWith = (signature: number[]) =>
+    signature.every((byte, index) => header[index] === byte);
+  const isPng = startsWith([137, 80, 78, 71, 13, 10, 26, 10]);
+  const isJpeg = startsWith([255, 216, 255]);
+  const valid =
+    extension === 'png'
+      ? isPng
+      : extension === 'jpg'
+        ? isJpeg
+        : !isPng && !isJpeg && new TextDecoder().decode(header).includes('%PDF-');
+  if (!valid) throw new Error(`ファイル内の${type}が不正です。`);
   return data;
 }
 export async function importBackup(file: File): Promise<Project> {
   const { project: p, zip } = await readArchive(file, 'lectern');
   const assets = new Map<string, string>(),
-    pending: { id: string; data: ArrayBuffer }[] = [];
-  for (const assetId of assetIds(p)) {
+    pending: ProjectAsset[] = [];
+  for (const [assetId, extension] of projectAssets(p)) {
     const id = uid();
     assets.set(assetId, id);
-    pending.push({ id, data: await readPdfAsset(zip, assetId) });
+    pending.push({ id, data: await readProjectAsset(zip, assetId, extension) });
   }
   const restored: Project = {
     ...p,
@@ -380,9 +453,8 @@ export async function importBackup(file: File): Promise<Project> {
     createdAt: Date.now(),
     updatedAt: Date.now(),
     pages: p.pages.map((pg: Page) => ({
-      ...pg,
+      ...rebasePageAssets(pg, assets),
       id: uid(),
-      assetId: pg.assetId ? assets.get(pg.assetId) : undefined,
     })),
   };
   await writeTransaction(
@@ -403,23 +475,20 @@ export type PreparedProjectFile = {
   assets: Map<string, ArrayBuffer>;
 };
 
-// Never write a file-supplied asset ID to the shared store. Identical PDF bytes can be
+// Never write a file-supplied asset ID to the shared store. Identical assets can be
 // shared across documents, and changing a PDF always creates a new PDF.js cache key.
-async function pdfContentKey(data: ArrayBuffer) {
+async function assetContentKey(data: ArrayBuffer) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
   return 'sha256-' + Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function editableContent(p: Project, canonical: Map<string, string>) {
-  const pages = p.pages.map((pg) =>
-    pg.assetId ? { ...pg, assetId: canonical.get(pg.assetId) ?? pg.assetId } : pg,
-  );
+  const pages = p.pages.map((page) => rebasePageAssets(page, canonical));
   return JSON.stringify([p.name, p.subject, p.academicYear, pages]);
 }
 
 export async function prepareProjectFile(file: File): Promise<PreparedProjectFile> {
   const { project: incoming, zip } = await readArchive(file, 'lectern-project');
-  const safeId = /^[\w-]{1,80}$/;
   if (
     typeof incoming.id !== 'string' ||
     !safeId.test(incoming.id) ||
@@ -436,19 +505,19 @@ export async function prepareProjectFile(file: File): Promise<PreparedProjectFil
   const localByContent = new Map<string, string>();
   const contentByLocal = new Map<string, string>();
   if (existing) {
-    for (const id of assetIds(existing)) {
+    for (const id of projectAssets(existing).keys()) {
       let hash: string | undefined;
       if (/^sha256-[0-9a-f]{64}$/.test(id)) {
-        const key = await withStorage('元のPDFを確認できませんでした', (database) =>
+        const key = await withStorage('教材のファイルを確認できませんでした', (database) =>
           database.getKey('assets', id),
         );
         if (key) hash = id;
       } else {
         const data: ArrayBuffer | undefined = await withStorage(
-          '元のPDFを確認できませんでした',
+          '教材のファイルを確認できませんでした',
           (database) => database.get('assets', id),
         );
-        if (data) hash = await pdfContentKey(data);
+        if (data) hash = await assetContentKey(data);
       }
       if (hash) {
         localByContent.set(hash, id);
@@ -458,19 +527,17 @@ export async function prepareProjectFile(file: File): Promise<PreparedProjectFil
   }
   const assets = new Map<string, ArrayBuffer>();
   const mapped = new Map<string, string>();
-  for (const id of assetIds(incoming)) {
-    const data = await readPdfAsset(zip, id);
-    const hash = await pdfContentKey(data);
-    // Keep distinct local references when a PDF was appended twice before export.
+  for (const [id, extension] of projectAssets(incoming)) {
+    const data = await readProjectAsset(zip, id, extension);
+    const hash = await assetContentKey(data);
+    // Keep distinct local references when the same file was inserted twice before export.
     const localId = contentByLocal.get(id) === hash ? id : localByContent.get(hash);
     mapped.set(id, localId ?? hash);
     if (!localId) assets.set(hash, data);
   }
   const project = {
     ...incoming,
-    pages: incoming.pages.map((pg) =>
-      pg.assetId ? { ...pg, assetId: mapped.get(pg.assetId)! } : pg,
-    ),
+    pages: incoming.pages.map((page) => rebasePageAssets(page, mapped)),
   };
   return {
     project,
@@ -494,9 +561,9 @@ export async function openProjectFile(
     const stored: Project | undefined = await projects.get(project.id);
     if (JSON.stringify(stored) !== JSON.stringify(existing))
       throw new Error('確認中にこの端末の資料が変更されました。ファイルをもう一度開いてください。');
-    const pdfs = tx.objectStore('assets');
+    const files = tx.objectStore('assets');
     for (const [id, data] of assets)
-      if ((await pdfs.getKey(id)) === undefined) await pdfs.add(data, id);
+      if ((await files.getKey(id)) === undefined) await files.add(data, id);
     if (stored && !conflict) {
       opened =
         stored.currentPage === project.currentPage
@@ -507,12 +574,12 @@ export async function openProjectFile(
     }
     await projects.put(project);
     if (stored) {
-      const old = assetIds(stored);
-      for (const id of assetIds(project)) old.delete(id);
+      const old = new Set(projectAssets(stored).keys());
+      for (const id of projectAssets(project).keys()) old.delete(id);
       if (old.size) {
         for (const other of (await projects.getAll()) as Project[])
-          for (const id of assetIds(other)) old.delete(id);
-        for (const id of old) await pdfs.delete(id);
+          for (const id of projectAssets(other).keys()) old.delete(id);
+        for (const id of old) await files.delete(id);
       }
     }
   });

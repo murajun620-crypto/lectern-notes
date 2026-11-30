@@ -2519,3 +2519,98 @@ body,
   z-index: 14;
   will-change: transform;
 }
+
+.media-box {
+  position: absolute;
+  z-index: 5;
+  border-radius: 5px;
+  box-shadow: 0 1px 8px #25393236;
+  pointer-events: auto;
+  touch-action: none;
+}
+.media-box[data-media-kind='pdf'] {
+  background: #fff;
+}
+.media-box.selected {
+  z-index: 10;
+  outline: solid #48766b;
+}
+.media-thumbnail {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: inherit;
+  touch-action: none;
+  cursor: zoom-in;
+}
+.media-thumbnail img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+.media-thumbnail-placeholder {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #eef2ed;
+  color: #4a665d;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.media-menu-toggle {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #aab6ad;
+  border-radius: 50%;
+  background: #fffffff2;
+  color: var(--green);
+  touch-action: none;
+}
+.media-menu-toggle svg {
+  width: 58%;
+  height: 58%;
+}
+.media-edit-controls {
+  position: absolute;
+  display: flex;
+  width: 122px;
+  height: 42px;
+  border: 1px solid #9caca4;
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: 0 2px 8px #0002;
+  touch-action: none;
+}
+.media-edit-controls button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 6px;
+  touch-action: none;
+}
+.media-edit-controls button:hover,
+.media-edit-controls button:focus-visible {
+  background: #e9eee5;
+}
+.media-edit-controls .media-move {
+  cursor: move;
+}
+.media-edit-controls .media-resize {
+  cursor: nwse-resize;
+}
+.media-edit-controls button:last-child {
+  color: #993938;
+}

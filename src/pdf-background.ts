@@ -194,6 +194,7 @@ export async function drawPdfBackground(
   out: PDFPage,
   original: PDFPageProxy,
   source: Source | null,
+  includeLinks = true,
 ) {
   const view = original.getViewport({ scale: 1 });
   const [a, b, c, d, e, f] = view.transform;
@@ -221,7 +222,11 @@ export async function drawPdfBackground(
       Math.min(view.height, y2),
     ];
     if (rect[2] <= rect[0] || rect[3] <= rect[1]) continue;
-    if (annotation.subtype === 'Link' && /^https?:\/\//i.test(annotation.url || '')) {
+    if (
+      includeLinks &&
+      annotation.subtype === 'Link' &&
+      /^https?:\/\//i.test(annotation.url || '')
+    ) {
       addPdfLink(
         out,
         [
