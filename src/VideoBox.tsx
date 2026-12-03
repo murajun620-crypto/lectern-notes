@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Trash2,
   Maximize2,
+  Minimize2,
   Minus,
   RotateCw,
   PanelTopClose,
@@ -21,12 +22,18 @@ import {
 } from 'lucide-react';
 import type { Video, VideoLoopRange, Page } from './model';
 import VideoLoopEditor from './VideoLoopEditor';
-import VideoScreen from './VideoScreen';
 import { clamp } from './model';
-import { playerViewport, positionVideo, resizeVideo, rotateVideo } from './video-layout';
+import {
+  enlargedVideoRect,
+  playerViewport,
+  positionVideo,
+  resizeVideo,
+  rotateVideo,
+} from './video-layout';
 import type { VideoBounds } from './video-layout';
 
 export type PlaybackActions = {
+  enlarged: boolean;
   canResize: boolean;
   toggleSize: () => void;
   muted: boolean | null;
@@ -44,6 +51,7 @@ export type RegisterPlayback = (key: string, actions: PlaybackActions | null) =>
 
 export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
   const {
+    enlarged,
     canResize,
     toggleSize,
     muted,
@@ -72,8 +80,12 @@ export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
         </button>
       )}
       {canResize && (
-        <button type="button" title="動画を拡大" onClick={toggleSize}>
-          <Maximize2 size={16} />
+        <button
+          type="button"
+          title={enlarged ? '配置サイズに戻す' : '動画を拡大'}
+          onClick={toggleSize}
+        >
+          {enlarged ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </button>
       )}
       {muted !== null && (
@@ -252,15 +264,17 @@ export default function VideoBox({
   const [preview, setPreview] = useState<Video | null>(null),
     previewRef = useRef<Video | null>(null);
   const scale = pageScale * displayZoom;
+  const larger = playing ? enlargedVideoRect(v, page, scale, visibleBounds) : v;
   const collapsed = v.collapsed && !playing;
   const placement = preview ?? v;
   const collapsedSize = 44 / scale;
   const shown = collapsed
     ? { ...placement, width: collapsedSize, height: collapsedSize }
-    : placement;
-  const canResize = !enlarged && !error;
-  const toggleSize = useCallback(() => setEnlarged(true), []);
-  const minimize = useCallback(() => setEnlarged(false), []);
+    : playing && enlarged
+      ? larger
+      : placement;
+  const canResize = (enlarged || larger.width > v.width + 0.01) && !error;
+  const toggleSize = useCallback(() => setEnlarged((value) => !value), []);
   const toggleMute = useCallback(() => {
     if (!player.current || muted === null) return;
     if (muted) player.current.unMute();
@@ -350,6 +364,7 @@ export default function VideoBox({
   const playingWithoutControls = controlsState === true ? videoPlaying : null;
   const actions = useMemo<PlaybackActions>(
     () => ({
+      enlarged,
       canResize,
       toggleSize,
       muted: audioState,
@@ -364,6 +379,7 @@ export default function VideoBox({
       close,
     }),
     [
+      enlarged,
       canResize,
       toggleSize,
       audioState,
@@ -394,14 +410,14 @@ export default function VideoBox({
     screenWidth >= playbackWidth + 8 &&
     playbackY + playbackHeight <= screenHeight - 4;
   useEffect(() => {
-    if (!playing || enlarged || showLocalPlayback) return;
+    if (!playing || showLocalPlayback) return;
     registerPlayback(playbackKey, actions);
     return () => registerPlayback(playbackKey, null);
-  }, [playing, enlarged, showLocalPlayback, playbackKey, actions, registerPlayback]);
+  }, [playing, showLocalPlayback, playbackKey, actions, registerPlayback]);
   const startPlayback = () => {
     onDeselect();
     resumePlayback.current = undefined;
-    setEnlarged(true);
+    setEnlarged(false);
     setMuted(null);
     setPlaybackState(-1);
     onPlay();
@@ -603,42 +619,35 @@ export default function VideoBox({
       }}
     >
       {playing ? (
-        <VideoScreen
-          expanded={enlarged}
-          onMinimize={minimize}
-          aspectRatio={v.width / v.height}
-          controls={<PlaybackButtons actions={actions} />}
-          status={
-            (error || blocked) && (
-              <div className={`video-status ${align} ${statusAbove ? 'above' : ''}`}>
-                {error ? (
-                  <div className="video-error" role="alert">
-                    <p>{error}</p>
-                    <a
-                      href={`https://www.youtube.com/watch?v=${v.videoId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      YouTubeで開く <ExternalLink size={14} />
-                    </a>
-                  </div>
-                ) : (
-                  <span role="status">
-                    {hideControls
-                      ? '再生操作の ▶ をタップしてください'
-                      : '動画内の ▶ をタップしてください'}
-                  </span>
-                )}
-              </div>
-            )
-          }
-        >
+        <>
           <div
             ref={host}
             className="player-host"
             style={playerViewport(shown, pageScale, displayZoom)}
           />
-        </VideoScreen>
+          {(error || blocked) && (
+            <div className={`video-status ${align} ${statusAbove ? 'above' : ''}`}>
+              {error ? (
+                <div className="video-error" role="alert">
+                  <p>{error}</p>
+                  <a
+                    href={`https://www.youtube.com/watch?v=${v.videoId}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    YouTubeで開く <ExternalLink size={14} />
+                  </a>
+                </div>
+              ) : (
+                <span role="status">
+                  {hideControls
+                    ? '再生操作の ▶ をタップしてください'
+                    : '動画内の ▶ をタップしてください'}
+                </span>
+              )}
+            </div>
+          )}
+        </>
       ) : (
         <>
           <button
@@ -672,7 +681,6 @@ export default function VideoBox({
         </>
       )}
       {playing &&
-        !enlarged &&
         showLocalPlayback &&
         controls &&
         createPortal(

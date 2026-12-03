@@ -622,17 +622,6 @@ test('video placement and inline player stay aligned after compositor zoom', asy
   await page.getByLabel('表示倍率').selectOption('2');
   await page.getByRole('button', { name: '動画をページ内で再生' }).click();
   await expect(page.getByTitle('YouTube動画', { exact: true })).toBeVisible();
-  const returnToPdf = page.getByRole('button', { name: 'PDFに戻る', exact: true });
-  await returnToPdf.dispatchEvent('wheel', {
-    deltaY: -80,
-    ctrlKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  await returnToPdf.press('ArrowRight');
-  await returnToPdf.click();
-  await expect(page.getByLabel('表示倍率')).toHaveValue('2');
-  await expect(page.getByLabel('ページ番号')).toHaveValue('1');
   let player = (await page.getByTitle('YouTube動画', { exact: true }).boundingBox())!;
   expect(player.width).toBeCloseTo(thumb.width, 0);
   expect(player.height).toBeCloseTo(thumb.height, 0);

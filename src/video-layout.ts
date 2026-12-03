@@ -54,6 +54,34 @@ export function resizeVideo(v: Video, page: Paper, factor: number) {
   return { ...v, width: v.width * scale, height: v.height * scale };
 }
 
+/** Extra space for controls is opt-in and stays within the PDF when possible. */
+export function enlargedVideoRect(
+  v: Video,
+  page: Paper,
+  screenScale: number,
+  bounds: VideoBounds = { left: 0, top: 0, right: page.width, bottom: page.height },
+) {
+  const max = Math.min(
+    (bounds.right - bounds.left) / v.width,
+    (bounds.bottom - bounds.top) / v.height,
+  );
+  const desired = Math.max(360 / Math.max(v.width, v.height), 200 / Math.min(v.width, v.height));
+  const scale = Math.max(1, Math.min(max, desired / screenScale));
+  if (scale === 1) return v;
+  const width = v.width * scale,
+    height = v.height * scale;
+  return {
+    x: clamp(v.x + (v.width - width) / 2, bounds.left, Math.max(bounds.left, bounds.right - width)),
+    y: clamp(
+      v.y + (v.height - height) / 2,
+      bounds.top,
+      Math.max(bounds.top, bounds.bottom - height),
+    ),
+    width,
+    height,
+  };
+}
+
 /** Size the iframe viewport for YouTube's controls, then fit the whole player into the frame. */
 export function playerViewport(box: Paper, pageScale: number, zoom: number) {
   const width = box.width * pageScale,

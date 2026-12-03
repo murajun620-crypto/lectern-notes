@@ -1921,7 +1921,7 @@ test('nib samples match the displayed ink at the current fit and zoom', async ({
   expect(fullSize.width).toBeGreaterThan((await page.locator('.nib-preview').boundingBox())!.width);
 });
 
-test('a small Shorts placement starts fullscreen and swipes back without restarting', async ({
+test('a small Shorts placement plays upright at the saved size and can enlarge on demand', async ({
   page,
 }) => {
   await mockYoutube(page);
@@ -1955,31 +1955,6 @@ test('a small Shorts placement starts fullscreen and swipes back without restart
   await expect(page.getByTitle('YouTube動画', { exact: true })).toBeVisible();
   const iframe = page.getByTitle('YouTube動画', { exact: true });
   const controls = page.getByRole('group', { name: '動画の再生操作' });
-  const screen = page.getByRole('dialog', { name: '動画の全画面表示', exact: true });
-  const back = page.getByRole('button', { name: 'PDFに戻る', exact: true });
-  await expect(screen).toBeVisible();
-  const viewport = page.viewportSize()!;
-  const full = (await screen.boundingBox())!;
-  expect(full.x).toBeCloseTo(0, 0);
-  expect(full.y).toBeCloseTo(0, 0);
-  expect(full.width).toBeCloseTo(viewport.width, 0);
-  expect(full.height).toBeCloseTo(viewport.height, 0);
-  const movie = (await iframe.boundingBox())!;
-  expect(movie.height).toBeGreaterThan(viewport.height * 0.65);
-  expect(movie.width / movie.height).toBeCloseTo(9 / 16);
-  await controls.getByRole('button', { name: '動画のミュートを解除', exact: true }).click();
-  await iframe.evaluate((el) => {
-    el.dispatchEvent(new CustomEvent('mock-progress', { detail: { time: 7.25 } }));
-    el.setAttribute('data-instance', 'original');
-    (el as HTMLIFrameElement).contentDocument!.documentElement.dataset.movie = 'running';
-  });
-  // Swipe from the letterbox margin: a click on this margin cannot minimize the player.
-  const swipeY = movie.y + movie.height / 3;
-  await page.mouse.move(movie.x / 2, swipeY);
-  await page.mouse.down();
-  await page.mouse.move(movie.x / 2, swipeY + 100, { steps: 6 });
-  await page.mouse.up();
-  await expect(back).toBeHidden();
   await expect(page.locator('.video-handle')).toHaveCount(0);
   const r = (await iframe.boundingBox())!;
   expect(r.width).toBeCloseTo(before.width, 0);
@@ -1987,29 +1962,16 @@ test('a small Shorts placement starts fullscreen and swipes back without restart
   expect(r.x).toBeCloseTo(before.x, 0);
   expect(r.y).toBeCloseTo(before.y, 0);
   expect(await iframe.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(200);
+  await iframe.evaluate((el) => el.setAttribute('data-instance', 'original'));
   const controlsRect = (await controls.boundingBox())!;
   expect(controlsRect.y + controlsRect.height).toBeLessThan(r.y);
   await controls.getByTitle('動画を拡大', { exact: true }).click();
   const big = (await iframe.boundingBox())!;
   expect(big.width).toBeGreaterThan(160);
   expect(big.width / big.height).toBeCloseTo(9 / 16);
-  await back.click();
+  await controls.getByTitle('配置サイズに戻す', { exact: true }).click();
   expect((await iframe.boundingBox())!.width).toBeCloseTo(before.width, 0);
   await expect(iframe).toHaveAttribute('data-instance', 'original');
-  await expect(iframe).toHaveAttribute(
-    'data-mock-calls',
-    JSON.stringify(['mute', 'play:muted', 'unmute']),
-  );
-  expect(
-    await iframe.evaluate((el) => {
-      const detail = { time: -1 };
-      el.dispatchEvent(new CustomEvent('mock-read-time', { detail }));
-      return {
-        time: detail.time,
-        movie: (el as HTMLIFrameElement).contentDocument!.documentElement.dataset.movie,
-      };
-    }),
-  ).toEqual({ time: 7.25, movie: 'running' });
   await expect(controls.getByTitle('動画を閉じる', { exact: true })).toHaveText('閉じる');
   await controls.getByTitle('動画を閉じる', { exact: true }).click();
   await expect(controls).toHaveCount(0);
@@ -2022,7 +1984,6 @@ test('a small Shorts placement starts fullscreen and swipes back without restart
   // The play area remains a one-tap shortcut after closing, including in Pen mode.
   await page.getByRole('button', { name: '動画をページ内で再生', exact: true }).click();
   await expect(iframe).toBeVisible();
-  await expect(back).toBeVisible();
   await expect(ribbon).toHaveCount(0);
   await iframe.dispatchEvent('mock-ended');
   await expect(iframe).toHaveCount(0);
@@ -2054,9 +2015,6 @@ test('YouTube loop replays in place and the per-video setting survives reopening
 
   await play.click();
   await expect(inlineLoop).toHaveAttribute('aria-pressed', 'false');
-  const fullMovie = (await iframe.boundingBox())!;
-  expect(fullMovie.width / fullMovie.height).toBeCloseTo(16 / 9);
-  expect(fullMovie.width).toBeGreaterThan(page.viewportSize()!.width / 2);
   await inline.getByRole('button', { name: '動画のミュートを解除', exact: true }).click();
   await inlineLoop.click();
   await expect(inlineLoop).toHaveAttribute('aria-pressed', 'true');
@@ -2083,8 +2041,6 @@ test('YouTube loop replays in place and the per-video setting survives reopening
   await expect.poll(async () => (await stored(page))[0]?.pages[0].videos[0]?.loop).toBe(true);
 
   // The toolbar takes over the same controls when the video is outside the viewport.
-  await page.getByRole('button', { name: 'PDFに戻る', exact: true }).click();
-  await expect(inlineLoop).toHaveAttribute('aria-pressed', 'true');
   await zoom.selectOption('10');
   await expect(toolbarLoop).toHaveAttribute('aria-pressed', 'true');
   await toolbar.getByRole('button', { name: '動画を閉じる', exact: true }).click();
@@ -2102,7 +2058,6 @@ test('YouTube loop replays in place and the per-video setting survives reopening
     'data-mock-calls',
     JSON.stringify(['mute', 'play:muted', ['seek', 0, true], 'play:muted']),
   );
-  await page.getByRole('button', { name: 'PDFに戻る', exact: true }).click();
   await zoom.selectOption('10');
   await toolbarLoop.click();
   await expect(toolbarLoop).toHaveAttribute('aria-pressed', 'false');
@@ -2144,10 +2099,6 @@ test('YouTube interval repeat seeks within the video and remembers the saved ran
   await play.click();
   await expect(box).toHaveAttribute('data-player-state', '1');
   await progress(3.25);
-  await settings.click();
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(page.getByRole('button', { name: 'PDFに戻る', exact: true })).toBeVisible();
   await settings.click();
   await dialog.getByRole('button', { name: '現在の再生位置を開始位置に設定' }).click();
   await end.fill('2');
@@ -2210,9 +2161,7 @@ test('YouTube interval repeat seeks within the video and remembers the saved ran
   await expect.poll(currentTime).toBe(3);
 });
 
-test('hiding the YouTube controls preserves playback and keeps them hidden through a loop', async ({
-  page,
-}) => {
+test('YouTube controls appear by default and preserve playback when toggled', async ({ page }) => {
   const videoId = 'M7lc1UVf-VE';
   await mockYoutube(page);
   await demo(page);
@@ -2325,24 +2274,6 @@ test('finger taps outside a video keep playback running in normal and fullscreen
     await play.tap();
     await expect(iframe).toHaveAttribute('data-mock-calls', startup);
     await iframe.evaluate((frame) => frame.setAttribute('data-instance', 'original'));
-    const back = page.getByRole('button', { name: 'PDFに戻る', exact: true });
-    const grip = (await back.boundingBox())!;
-    const contact = {
-      pointerType: 'touch',
-      pointerId: 5,
-      isPrimary: true,
-      button: 0,
-      clientX: grip.x + grip.width / 2,
-      clientY: grip.y + grip.height / 2,
-    };
-    await back.dispatchEvent('pointerdown', { ...contact, buttons: 1 });
-    await back.dispatchEvent('pointermove', {
-      ...contact,
-      buttons: 1,
-      clientY: contact.clientY + 85,
-    });
-    await back.dispatchEvent('pointerup', { ...contact, clientY: contact.clientY + 85 });
-    await expect(back).toBeHidden();
     const tapOutside = async () => {
       const bounds = (await box.boundingBox())!;
       await page.touchscreen.tap(

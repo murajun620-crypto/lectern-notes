@@ -73,9 +73,6 @@ type PencilContact = {
 };
 const nativePencil = Symbol('native Pencil contact');
 const videoTargets = '.video-box,[data-video-control]';
-function inOpenDialog(target: EventTarget | null) {
-  return target instanceof Element && !!target.closest('dialog[open]');
-}
 const mediaTargets = '.media-box,[data-media-control]';
 const stageControlTargets = `${videoTargets},${mediaTargets},[data-selection-control]`;
 const pdfLinkControls = `button,a,${stageControlTargets}`;
@@ -446,7 +443,6 @@ export default function Stage({
   useEffect(() => {
     const stage = viewport.current!;
     const wheel = (event: WheelEvent) => {
-      if (inOpenDialog(event.target)) return;
       const current = view.current;
       if (event.ctrlKey || event.metaKey) {
         // Cancel browser zoom on the PDF surface, including at the document's zoom limits.
@@ -1814,7 +1810,6 @@ export default function Stage({
       data-media-focus={mediaFocus ? '' : undefined}
       inert={suspended}
       onPointerDownCapture={(e) => {
-        if (inOpenDialog(e.target)) return;
         const target = e.target as Element;
         const wasCoasting = coastSpeed.current > 0;
         if (tool === 'hand') clearLinkHover();
@@ -1878,7 +1873,6 @@ export default function Stage({
         }
       }}
       onPointerMoveCapture={(e) => {
-        if (inOpenDialog(e.target)) return;
         if (!selectingText && e.pointerType === 'pen' && (e.buttons & 1) !== 0)
           linkPress.current = null;
         else if (linkPress.current) trackPdfLinkMovement(e);
@@ -1896,7 +1890,6 @@ export default function Stage({
         }
       }}
       onPointerUpCapture={(e) => {
-        if (inOpenDialog(e.target)) return;
         if (linkPress.current) trackPdfLinkMovement(e);
         if (selectingText && !gesture.current) {
           if (e.pointerType === 'pen') palm.current.penUp(e.pointerId, performance.now());
@@ -1916,7 +1909,6 @@ export default function Stage({
         }
       }}
       onPointerCancelCapture={(e) => {
-        if (inOpenDialog(e.target)) return;
         linkPress.current = null;
         if (e.pointerType === 'pen') palm.current.penUp(e.pointerId, performance.now());
         if (e.pointerType === 'touch') {
@@ -1925,7 +1917,6 @@ export default function Stage({
         }
       }}
       onClickCapture={(e) => {
-        if (inOpenDialog(e.target)) return;
         if (selectingText) return;
         const pe = e.nativeEvent as PointerEvent;
         if (
