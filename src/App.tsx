@@ -325,6 +325,7 @@ export default function App() {
   const [returnViews, setReturnViews] = useState<StageLocation[]>([]);
   const [restoreLocation, setRestoreLocation] = useState<StageLocation | null>(null);
   const showSidebar = fullscreen ? fullscreenSidebar : sidebar;
+  const pageList = useRef<HTMLDivElement>(null);
   const [videoPlayback, setVideoPlayback] = useState<Record<string, PlaybackActions>>({});
   const registerPlayback = useCallback<RegisterPlayback>((key, actions) => {
     setVideoPlayback((current) => {
@@ -612,6 +613,20 @@ export default function App() {
     setProject((p) => (p ? { ...fn(p), updatedAt: Date.now() } : p));
   };
   const page = project?.pages[project.currentPage];
+  useLayoutEffect(() => {
+    const list = pageList.current;
+    const item = list?.querySelector<HTMLElement>('.page-item.current');
+    if (!list || !item) return;
+
+    // Scroll just the list. scrollIntoView can also move the editor on iPad.
+    const top = list.getBoundingClientRect().top + list.clientTop;
+    const active = item.getBoundingClientRect();
+    if (active.top < top || active.height > list.clientHeight) {
+      list.scrollTop += active.top - top;
+    } else if (active.bottom > top + list.clientHeight) {
+      list.scrollTop += active.bottom - top - list.clientHeight;
+    }
+  }, [page?.id, project?.currentPage, showSidebar, fullscreen]);
   const returnView = returnViews.at(-1);
   const returnPage =
     returnView && project ? project.pages.findIndex((pg) => pg.id === returnView.pageId) : -1;
@@ -1889,7 +1904,7 @@ export default function App() {
                 <div className="sidebar-heading">
                   ページ <span>{project.pages.length}</span>
                 </div>
-                <div className="page-list">
+                <div ref={pageList} className="page-list" data-ink-scroll="">
                   {project.pages.map((pg, i) => (
                     <div
                       key={pg.id}

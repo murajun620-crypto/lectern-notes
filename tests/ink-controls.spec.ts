@@ -21,6 +21,7 @@ test('protects both bars from active and delayed palm taps while allowing a fres
     const jump = document.querySelector('.editor-footer input')!;
     const eraser = document.querySelector('.toolbar [aria-label="消しゴム"]')!;
     const zoom = document.querySelector('.editor-footer [aria-label="表示倍率"]')!;
+    const thumbnail = document.querySelector('.page-list [aria-label="ページ 2"]')!;
     const box = document.querySelector('[data-testid="pdf-page"]')!.getBoundingClientRect();
     const x = box.x + box.width / 3;
     const y = box.y + box.height / 2;
@@ -44,6 +45,10 @@ test('protects both bars from active and delayed palm taps while allowing a fres
     send(stage, 'pointermove', 51, 'pen', 30);
     const blockedEraser = send(eraser, 'pointerdown', 12);
     const blockedFocus = send(jump, 'pointerdown', 13);
+    const sidebarDownCanceled = send(thumbnail, 'pointerdown', 15);
+    const sidebarMoveCanceled = send(thumbnail, 'pointermove', 15, 'touch', 30);
+    const sidebarUpCanceled = send(thumbnail, 'pointerup', 15, 'touch', 30);
+    const sidebarClickBlocked = send(thumbnail, 'click', 15, 'touch', 30);
     const blockedRelease = send(next, 'pointerup', 11);
     send(eraser, 'pointerup', 12);
     send(jump, 'pointerup', 13);
@@ -69,6 +74,10 @@ test('protects both bars from active and delayed palm taps while allowing a fres
       priorPalmDown,
       blockedEraser,
       blockedFocus,
+      sidebarDownCanceled,
+      sidebarMoveCanceled,
+      sidebarUpCanceled,
+      sidebarClickBlocked,
       blockedRelease,
       blockedNativeSelect,
       blockedTouchClick,
@@ -81,6 +90,10 @@ test('protects both bars from active and delayed palm taps while allowing a fres
     priorPalmDown: false,
     blockedEraser: true,
     blockedFocus: true,
+    sidebarDownCanceled: false,
+    sidebarMoveCanceled: false,
+    sidebarUpCanceled: false,
+    sidebarClickBlocked: true,
     blockedRelease: true,
     blockedNativeSelect: true,
     blockedTouchClick: true,

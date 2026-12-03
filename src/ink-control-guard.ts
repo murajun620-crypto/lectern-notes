@@ -6,6 +6,7 @@ type Contact = {
   x: number;
   y: number;
   blocked: boolean;
+  nativePan: boolean;
   startedAt: number;
   releasedAt?: number;
 };
@@ -48,7 +49,7 @@ export function createInkControlGuard(ink: InkPriority) {
       cancelled ||
       ink.blocksControls(e.pointerType) ||
       Math.hypot(e.clientX - contact.x, e.clientY - contact.y) > 12;
-    if (contact.blocked) block(e);
+    if (contact.blocked && !contact.nativePan) block(e);
   };
 
   return {
@@ -68,8 +69,20 @@ export function createInkControlGuard(ink: InkPriority) {
       contacts.delete(e.pointerId);
       if (!tapDevice(e.pointerType)) return;
       const blocked = ink.blocksControls(e.pointerType);
-      contacts.set(e.pointerId, { control, x: e.clientX, y: e.clientY, blocked, startedAt: now });
-      if (blocked) block(e);
+      // Keep finger scrolling native even when a drag would be rejected as a tap.
+      const nativePan =
+        e.pointerType === 'touch' &&
+        e.target instanceof Element &&
+        !!e.target.closest('[data-ink-scroll]');
+      contacts.set(e.pointerId, {
+        control,
+        x: e.clientX,
+        y: e.clientY,
+        blocked,
+        nativePan,
+        startedAt: now,
+      });
+      if (blocked && !nativePan) block(e);
     },
     onPointerMoveCapture(e: PointerEvent) {
       const contact = contacts.get(e.pointerId);
@@ -77,7 +90,7 @@ export function createInkControlGuard(ink: InkPriority) {
       contact.blocked ||=
         Math.hypot(e.clientX - contact.x, e.clientY - contact.y) > 12 ||
         ink.blocksControls(e.pointerType);
-      if (contact.blocked) block(e);
+      if (contact.blocked && !contact.nativePan) block(e);
     },
     onPointerUpCapture: (e: PointerEvent) => finish(e),
     onPointerCancelCapture: (e: PointerEvent) => finish(e, true),

@@ -52,6 +52,7 @@ export function usePageViewport({
   showInkPreview,
   paintOverlays,
   paintStack,
+  captureLocation,
   pagePosition,
   settleStack,
   takePagePan,
@@ -72,6 +73,7 @@ export function usePageViewport({
   showInkPreview: () => void;
   paintOverlays: (view: PageView) => void;
   paintStack: (view: PageView) => void;
+  captureLocation: (view: PageView) => StageLocation;
   pagePosition: (id: string) => { fit: number; offset: number } | undefined;
   settleStack: (view: PageView) => void;
   takePagePan: (pageId: string) => Offset | undefined;
@@ -98,6 +100,7 @@ export function usePageViewport({
   const coastFrame = useRef<number | null>(null);
   const appliedLocation = useRef<StageLocation | null>(null);
   const coastSpeed = useRef(0);
+  const previousGeometry = useRef({ size, fit, captureLocation, pagePosition });
   const fitScale = fit * Math.min(devicePixelRatio || 1, 2);
   const maxScale = rasterScaleLimit(width, height);
   const rasterScale = Math.min(
@@ -290,6 +293,10 @@ export function usePageViewport({
   }, [commit]);
   useLayoutEffect(() => {
     const changed = previousPage.current !== pageId;
+    const previous = previousGeometry.current;
+    const resized =
+      previous.size.w !== size.w || previous.size.h !== size.h || previous.fit !== fit;
+    previousGeometry.current = { size, fit, captureLocation, pagePosition };
     // A return can coincide with a sidebar resize or a newly mounted stage.
     // Wait for the measured fit before converting the saved PDF point to pixels.
     const target =
@@ -326,16 +333,32 @@ export function usePageViewport({
       view.current = { zoom, pan };
       setPan(pan);
     } else {
-      if (stopCoast()) {
+      const interrupted = stopCoast() || (resized && interacting.current);
+      if (interrupted) {
         interacting.current = false;
         moved.current = false;
+        clearTimeout(idle.current);
         setSettled((v) => v + 1);
       }
       if (!interacting.current) {
-        view.current = { zoom, pan: limit(view.current.pan, zoom) };
+        const oldView = view.current;
+        let pan = oldView.pan;
+        if (resized) {
+          // Preserve the PDF point under the viewport center, even between stacked sheets.
+          const anchor = previous.captureLocation(oldView).pageId;
+          const before = previous.pagePosition(anchor) ?? { fit: previous.fit, offset: 0 };
+          const after = pagePosition(anchor) ?? { fit, offset: 0 };
+          const scale = (after.fit * zoom) / (before.fit * oldView.zoom);
+          pan = {
+            x: pan.x * scale,
+            y: (pan.y + before.offset * oldView.zoom) * scale - after.offset * zoom,
+          };
+        }
+        view.current = { zoom, pan: limit(pan, zoom) };
         setPan((p) =>
           p.x === view.current.pan.x && p.y === view.current.pan.y ? p : { ...view.current.pan },
         );
+        if (interrupted || resized) settleStack(view.current);
       }
     }
     paint();
@@ -347,6 +370,9 @@ export function usePageViewport({
     clearDetail,
     takePagePan,
     stopCoast,
+    captureLocation,
+    pagePosition,
+    settleStack,
     restoreLocation,
     viewport,
     size,

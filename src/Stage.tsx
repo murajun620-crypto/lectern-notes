@@ -423,6 +423,7 @@ export default function Stage({
     showInkPreview,
     paintOverlays,
     paintStack,
+    captureLocation,
     pagePosition,
     settleStack,
     takePagePan,
@@ -644,11 +645,11 @@ export default function Stage({
         h = el.clientHeight;
       if (w && h) setSize((current) => (current.w === w && current.h === h ? current : { w, h }));
     };
-    if (mediaFocus) measure();
+    measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [mediaFocus]);
+  }, []);
   useLayoutEffect(() => {
     pencilFinish.current?.finish();
     setSelection([]);
@@ -684,7 +685,13 @@ export default function Stage({
       clearInkGesture();
     };
     const stopOutsideStage = (e: PointerEvent | KeyboardEvent) => {
-      if (coastSpeed.current && e.target instanceof Node && !viewport.current?.contains(e.target))
+      const settling =
+        interacting.current &&
+        !gesture.current &&
+        !pinch.current &&
+        !nativePinch.current &&
+        !swipe.current;
+      if (settling && e.target instanceof Node && !viewport.current?.contains(e.target))
         flushSync(() => commitView());
     };
     const finishWhenHidden = () => {
@@ -701,7 +708,7 @@ export default function Stage({
       window.removeEventListener('pointerdown', stopOutsideStage, true);
       window.removeEventListener('keydown', stopOutsideStage, true);
     };
-  }, [commitView, clearInkGesture, coastSpeed, suspended]);
+  }, [commitView, clearInkGesture, interacting, suspended]);
   useEffect(() => {
     setSelection([]);
     setLasso([]);
@@ -2336,7 +2343,7 @@ export default function Stage({
           <PDFTextLayer key={page.id} page={page} scale={fit} selectable={selectingText} />
         )}
         {!stack.active && renderPageMedia(page, fit)}
-        {loading && (!stack.active || !pdfCanvas.current?.dataset.page) && (
+        {loading && pdfCanvas.current?.dataset.page !== page.id && (
           <div className="pdf-loading">ページを読み込み中…</div>
         )}
       </div>

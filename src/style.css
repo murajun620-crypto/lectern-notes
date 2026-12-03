@@ -952,6 +952,7 @@ h3 {
 }
 .page-sidebar {
   width: 180px;
+  min-height: 0;
   flex-shrink: 0;
   background: #f2f4ef;
   border-right: 1px solid #dce3d7;
@@ -960,6 +961,7 @@ h3 {
 }
 .sidebar-heading {
   height: 47px;
+  flex-shrink: 0;
   padding: 17px 19px 0;
   font-size: 11px;
   display: flex;
@@ -973,7 +975,11 @@ h3 {
 }
 .page-list {
   flex: 1;
-  overflow: auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   padding: 12px 15px;
 }
 .page-item {
@@ -1025,6 +1031,7 @@ h3 {
 .add-page {
   border-top: 1px solid var(--line);
   height: 48px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;

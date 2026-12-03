@@ -42,6 +42,200 @@ async function touch(
   );
 }
 
+test.describe('iPad page navigation and fullscreen PDF', () => {
+  test.use({
+    viewport: { width: 1024, height: 768 },
+    hasTouch: true,
+    deviceScaleFactor: 2,
+  });
+
+  async function openLecture(page: Page) {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
+      Object.defineProperty(document, 'fullscreenEnabled', { get: () => true, configurable: true });
+      Object.defineProperty(Element.prototype, 'requestFullscreen', {
+        configurable: true,
+        value() {
+          this.setAttribute('data-native-fullscreen-requested', '');
+          return Promise.resolve();
+        },
+      });
+    });
+    const pdf = await PDFDocument.create();
+    for (let pageNumber = 1; pageNumber <= 15; pageNumber++) {
+      const sheet = pdf.addPage(pageNumber % 3 === 1 ? [792, 612] : [595, 842]);
+      sheet.drawRectangle({
+        width: sheet.getWidth(),
+        height: sheet.getHeight(),
+        color: pageNumber === 12 ? rgb(1, 0, 1) : rgb(0, 0.5, 0.75),
+      });
+    }
+    await page.goto('/');
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'PDFを読み込む', exact: true }).click();
+    await (
+      await chooser
+    ).setFiles({
+      name: 'ipad-layout.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from(await pdf.save()),
+    });
+    await expect(page.locator('.pdf-canvas[data-page]')).toHaveCount(1);
+  }
+
+  async function jumpTo(page: Page, number: number) {
+    const field = page.getByLabel('ページ番号');
+    await field.fill(String(number));
+    await field.press('Enter');
+    await expect(field).toHaveValue(String(number));
+  }
+
+  function expectActiveThumbnail(page: Page, number: number) {
+    const thumbnail = page.getByRole('button', { name: `ページ ${number}`, exact: true });
+    return expect
+      .poll(() =>
+        thumbnail.evaluate((button) => {
+          const list = button.closest('.page-list')!;
+          const row = button.closest('.page-item')!.getBoundingClientRect();
+          const top = list.getBoundingClientRect().top + list.clientTop;
+          return (
+            button.getAttribute('aria-current') === 'page' &&
+            row.top >= top - 2 &&
+            row.bottom <= top + list.clientHeight + 2
+          );
+        }),
+      )
+      .toBe(true);
+  }
+
+  test('the sidebar scrolls independently and follows the open PDF page', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await openLecture(page);
+    const list = page.locator('.page-list');
+    const listBox = (await list.boundingBox())!;
+    const thumbTwo = (await page
+      .getByRole('button', { name: 'ページ 2', exact: true })
+      .boundingBox())!;
+    const x = Math.round(thumbTwo.x + thumbTwo.width / 2);
+    const y = Math.round(
+      Math.min(thumbTwo.y + thumbTwo.height * 0.8, listBox.y + listBox.height - 12),
+    );
+    const pageNumber = page.getByLabel('ページ番号');
+    await expectActiveThumbnail(page, 1);
+
+    if (browserName === 'chromium') {
+      const session = await context.newCDPSession(page);
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x, y }],
+      });
+      for (const distance of [25, 60, 95, 130]) {
+        await session.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y: y - distance }],
+        });
+      }
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await session.detach();
+    } else {
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(0, 130);
+    }
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(45);
+    await expect(pageNumber).toHaveValue('1');
+
+    await jumpTo(page, 12);
+    await expectActiveThumbnail(page, 12);
+    const paper = (await page.getByTestId('pdf-page').boundingBox())!;
+    await page
+      .getByTestId('stage')
+      .dispatchEvent('wheel', { deltaY: Math.round(paper.height * 0.8) });
+    await expect(pageNumber).toHaveValue('13');
+    await expectActiveThumbnail(page, 13);
+
+    const sidebar = page.getByRole('button', { name: 'ページ一覧', exact: true });
+    await sidebar.click();
+    await expect(list).toHaveCount(0);
+    await sidebar.click();
+    await expectActiveThumbnail(page, 13);
+    await expect(pageNumber).toHaveValue('13');
+  });
+
+  test('a deep continuous PDF page stays visible and centered through fullscreen resizing', async ({
+    page,
+  }) => {
+    await openLecture(page);
+    await jumpTo(page, 12);
+    const pageNumber = page.getByLabel('ページ番号');
+    const zoom = page.getByLabel('表示倍率');
+    await page.getByLabel('表示方法').selectOption('width');
+    await zoom.selectOption('2');
+
+    const stage = page.getByTestId('stage');
+    const paper = page.getByTestId('pdf-page');
+    const paperBeforePan = (await paper.boundingBox())!;
+    await stage.dispatchEvent('wheel', { deltaY: 420 });
+    await expect
+      .poll(async () => (await paper.boundingBox())!.y)
+      .toBeLessThan(paperBeforePan.y - 300);
+    await expect(stage).not.toHaveAttribute('data-ink-preview');
+    await expect(pageNumber).toHaveValue('12');
+
+    const centerOnPaper = async () => {
+      const viewport = (await stage.boundingBox())!;
+      const sheet = (await paper.boundingBox())!;
+      return (viewport.y + viewport.height / 2 - sheet.y) / sheet.height;
+    };
+    const expectPagePixels = async () => {
+      await expect
+        .poll(async () => {
+          const { x, y, width, height } = (await stage.boundingBox())!;
+          const clip = {
+            x: Math.floor(x + width / 2) - 2,
+            y: Math.floor(y + height / 2) - 2,
+            width: 4,
+            height: 4,
+          };
+          const png = await page.screenshot({ clip, scale: 'css' });
+          return page.evaluate(async (data) => {
+            const image = new Image();
+            image.src = `data:image/png;base64,${data}`;
+            await image.decode();
+            const ctx = document.createElement('canvas').getContext('2d')!;
+            ctx.drawImage(image, 0, 0);
+            return Array.from(ctx.getImageData(2, 2, 1, 1).data);
+          }, png.toString('base64'));
+        })
+        .toEqual([255, 0, 255, 255]);
+    };
+    const center = await centerOnPaper();
+    await expectPagePixels();
+
+    await page.getByRole('button', { name: '全画面表示', exact: true }).click();
+    await expect(page.locator('.app')).toHaveClass(/is-fullscreen/);
+    await expect(page.locator('html')).not.toHaveAttribute('data-native-fullscreen-requested');
+    await expect(page.locator('.page-list')).toHaveCount(0);
+    await expectPagePixels();
+    await expect.poll(centerOnPaper).toBeCloseTo(center, 2);
+
+    await page.getByRole('button', { name: 'ページ一覧', exact: true }).click();
+    await expectActiveThumbnail(page, 12);
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await expectPagePixels();
+    await expect.poll(centerOnPaper).toBeCloseTo(center, 2);
+
+    await page.getByRole('button', { name: '全画面表示を終了', exact: true }).click();
+    await expectActiveThumbnail(page, 12);
+    await expect(pageNumber).toHaveValue('12');
+    await expect(zoom).toHaveValue('2');
+    await expectPagePixels();
+    await expect.poll(centerOnPaper).toBeCloseTo(center, 2);
+  });
+});
+
 test('defaults to continuous pages, scrolls between sheets and lets ink follow a visible neighbor', async ({
   page,
 }) => {

@@ -22,7 +22,9 @@ export function useFullscreen() {
     requested.current = true;
     setFullscreen(true);
     const root = document.documentElement;
-    if (document.fullscreenEnabled && root.requestFullscreen) {
+    // A Home Screen web app already occupies the display. Reuse its current viewport.
+    const appleStandalone = (navigator as Navigator & { standalone?: boolean }).standalone;
+    if (!appleStandalone && document.fullscreenEnabled && root.requestFullscreen) {
       void root
         .requestFullscreen()
         .then(() => {
