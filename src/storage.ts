@@ -383,6 +383,12 @@ export function validateProject(p: unknown): asserts p is Project {
         !/^[\w-]{11}$/.test(v.videoId) ||
         (v.collapsed !== undefined && typeof v.collapsed !== 'boolean') ||
         (v.loop !== undefined && typeof v.loop !== 'boolean') ||
+        (v.loopRange !== undefined &&
+          (!v.loopRange ||
+            !Number.isFinite(v.loopRange.start) ||
+            !Number.isFinite(v.loopRange.end) ||
+            v.loopRange.start < 0 ||
+            v.loopRange.end <= v.loopRange.start)) ||
         (v.hideControls !== undefined && typeof v.hideControls !== 'boolean') ||
         !finite(v.x, videoBounds.left, videoBounds.right) ||
         !finite(v.y, videoBounds.top, videoBounds.bottom) ||

@@ -1718,6 +1718,29 @@ dialog::backdrop {
 .modal-actions button {
   font-size: 12px;
 }
+.video-loop-editor {
+  max-width: 366px;
+  margin: auto max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) auto;
+}
+.video-loop-editor::backdrop {
+  background: #183c3418;
+  backdrop-filter: none;
+}
+.video-loop-position {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 14px;
+}
+.video-loop-position .field-label {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.video-loop-position .text-input {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
 .field-error {
   color: #b95048;
   font-size: 11px;

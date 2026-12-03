@@ -20,6 +20,8 @@ export type Stroke = {
   polygon?: true;
   erasures?: Erasure[];
 };
+/** Playback boundaries in seconds from the beginning of the YouTube video. */
+export type VideoLoopRange = { start: number; end: number };
 export type Video = {
   id: string;
   videoId: string;
@@ -29,6 +31,7 @@ export type Video = {
   height: number;
   collapsed?: boolean;
   loop?: boolean;
+  loopRange?: VideoLoopRange;
   hideControls?: boolean;
 };
 export type MediaInk = {

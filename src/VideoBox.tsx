@@ -16,10 +16,12 @@ import {
   PanelTopClose,
   PanelTopOpen,
   Repeat,
+  Timer,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { Video, Page } from './model';
+import type { Video, VideoLoopRange, Page } from './model';
+import VideoLoopEditor from './VideoLoopEditor';
 import { clamp } from './model';
 import {
   enlargedVideoRect,
@@ -38,6 +40,7 @@ export type PlaybackActions = {
   toggleMute: () => void;
   loop: boolean | null;
   toggleLoop: () => void;
+  editLoopRange: () => void;
   controlsHidden: boolean | null;
   toggleControls: () => void;
   playingWithoutControls: boolean | null;
@@ -55,6 +58,7 @@ export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
     toggleMute,
     loop,
     toggleLoop,
+    editLoopRange,
     controlsHidden,
     toggleControls,
     playingWithoutControls,
@@ -90,15 +94,25 @@ export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
         </button>
       )}
       {loop !== null && (
-        <button
-          type="button"
-          title="繰り返し再生"
-          aria-label="繰り返し再生"
-          aria-pressed={loop}
-          onClick={toggleLoop}
-        >
-          <Repeat size={18} />
-        </button>
+        <>
+          <button
+            type="button"
+            title="繰り返し再生"
+            aria-label="繰り返し再生"
+            aria-pressed={loop}
+            onClick={toggleLoop}
+          >
+            <Repeat size={18} />
+          </button>
+          <button
+            type="button"
+            title="区間リピートの設定"
+            aria-label="区間リピートの設定"
+            onClick={editLoopRange}
+          >
+            <Timer size={18} />
+          </button>
+        </>
       )}
       {controlsHidden !== null && (
         <button
@@ -135,6 +149,7 @@ type Player = {
   loadVideoById(start: VideoStart): void;
   cueVideoById(start: VideoStart): void;
   getCurrentTime(): number;
+  getDuration(): number;
   getPlayerState(): number;
   getVolume(): number;
   setVolume(volume: number): void;
@@ -228,11 +243,18 @@ export default function VideoBox({
     host = useRef<HTMLDivElement>(null),
     player = useRef<Player | undefined>(undefined);
   const resumePlayback = useRef<PlaybackSnapshot | undefined>(undefined);
+  const [editingRange, setEditingRange] = useState(false);
+  const editLoopRange = useCallback(() => setEditingRange(true), []);
+  const getDuration = useCallback(() => player.current?.getDuration?.() || 0, []);
+  const getCurrentTime = useCallback(() => {
+    const target = player.current;
+    return target && typeof target.getCurrentTime === 'function' ? target.getCurrentTime() : null;
+  }, []);
   // YouTube's callbacks use the latest settings without recreating the active player.
-  const currentVideo = useRef({ video: v, onChange, playing });
+  const currentVideo = useRef({ video: v, onChange, playing, editingRange });
   useLayoutEffect(() => {
-    currentVideo.current = { video: v, onChange, playing };
-  }, [v, onChange, playing]);
+    currentVideo.current = { video: v, onChange, playing, editingRange };
+  }, [v, onChange, playing, editingRange]);
   const drag = useRef<{
     x: number;
     y: number;
@@ -259,12 +281,40 @@ export default function VideoBox({
     else player.current.mute();
     setMuted(!muted);
   }, [muted]);
-  const toggleLoop = useCallback(() => {
-    const { video, onChange } = currentVideo.current;
-    const next = { ...video, loop: !video.loop };
+  const updateLoop = useCallback((next: Video) => {
     currentVideo.current.video = next;
-    onChange(next);
+    currentVideo.current.onChange(next);
+    const target = player.current;
+    if (next.loop && next.loopRange && target && typeof target.getCurrentTime === 'function') {
+      const { start, end } = next.loopRange;
+      const time = target.getCurrentTime();
+      const duration = target.getDuration();
+      const state = target.getPlayerState();
+      if (state === 0 && (duration <= 0 || start < duration)) {
+        target.seekTo(start, true);
+        target.playVideo();
+      } else if (
+        (state === 1 || state === 2 || state === 3) &&
+        (duration <= 0 || start < duration) &&
+        (time < start || time >= end)
+      ) {
+        target.seekTo(start, true);
+      }
+    }
   }, []);
+  const toggleLoop = useCallback(() => {
+    const { video } = currentVideo.current;
+    updateLoop({ ...video, loop: !video.loop });
+  }, [updateLoop]);
+  const finishLoopEdit = () => {
+    setEditingRange(false);
+    if (!currentVideo.current.video.loop && player.current?.getPlayerState?.() === 0) close();
+  };
+  const saveLoopRange = (range?: VideoLoopRange) => {
+    const { video } = currentVideo.current;
+    updateLoop({ ...video, loopRange: range, loop: range ? true : video.loop });
+    finishLoopEdit();
+  };
   const toggleControls = useCallback(() => {
     const { video, onChange } = currentVideo.current;
     const next = { ...video, hideControls: video.hideControls === false };
@@ -282,7 +332,7 @@ export default function VideoBox({
   const align =
     shown.x + shown.width / 2 > (visibleBounds.left + visibleBounds.right) / 2 ? 'right' : 'left';
   const statusAbove = shown.y - visibleBounds.top > visibleBounds.bottom - shown.y - shown.height;
-  const editWidth = collapsed ? 108 : 176;
+  const editWidth = collapsed ? 142 : 210;
   const editHeight = 36;
   const screenWidth = (visibleBounds.right - visibleBounds.left) * scale;
   const screenHeight = (visibleBounds.bottom - visibleBounds.top) * scale;
@@ -321,6 +371,7 @@ export default function VideoBox({
       toggleMute,
       loop: loopState,
       toggleLoop,
+      editLoopRange,
       controlsHidden: controlsState,
       toggleControls,
       playingWithoutControls,
@@ -335,6 +386,7 @@ export default function VideoBox({
       toggleMute,
       loopState,
       toggleLoop,
+      editLoopRange,
       controlsState,
       toggleControls,
       playingWithoutControls,
@@ -347,7 +399,7 @@ export default function VideoBox({
     44 *
       (Number(canResize) +
         Number(audioState !== null) +
-        Number(loopState !== null) +
+        2 * Number(loopState !== null) +
         Number(controlsState !== null) +
         Number(playingWithoutControls !== null));
   const playbackHeight = 44;
@@ -433,6 +485,11 @@ export default function VideoBox({
                 const start = { videoId: v.videoId, startSeconds: resume.seconds };
                 if (resume.playing) target.loadVideoById(start);
                 else target.cueVideoById(start);
+              } else if (currentVideo.current.video.loop && currentVideo.current.video.loopRange) {
+                target.loadVideoById({
+                  videoId: v.videoId,
+                  startSeconds: currentVideo.current.video.loopRange.start,
+                });
               } else {
                 target.playVideo();
               }
@@ -468,9 +525,11 @@ export default function VideoBox({
               if (e.data === 0) {
                 const target = player.current;
                 if (currentVideo.current.video.loop && target) {
-                  target.seekTo(0, true);
+                  const range = currentVideo.current.video.loopRange;
+                  const start = range && range.start < target.getDuration() ? range.start : 0;
+                  target.seekTo(start, true);
                   target.playVideo();
-                } else {
+                } else if (!currentVideo.current.editingRange) {
                   close();
                 }
               }
@@ -501,7 +560,11 @@ export default function VideoBox({
           const hasPosition =
             Number.isFinite(time) && (time !== 0 || (state !== -1 && state !== 5));
           resumePlayback.current = {
-            seconds: restarting ? 0 : hasPosition ? Math.max(0, time) : (resume?.seconds ?? 0),
+            seconds: restarting
+              ? (next.video.loopRange?.start ?? 0)
+              : hasPosition
+                ? Math.max(0, time)
+                : (resume?.seconds ?? 0),
             playing: restarting || state === 1 || state === 3,
             muted: target.isMuted(),
             volume: target.getVolume(),
@@ -515,6 +578,27 @@ export default function VideoBox({
       host.current?.replaceChildren();
     };
   }, [playing, v.videoId, hideControls, close]);
+  useEffect(() => {
+    const range = v.loopRange;
+    const target = player.current;
+    if (!playing || !videoPlaying || error || !v.loop || !range || !target) return;
+    let lastSeek = -Infinity;
+    const check = () => {
+      if (target !== player.current || target.getPlayerState() !== 1) return;
+      const { video } = currentVideo.current;
+      if (!video.loop || video.loopRange !== range) return;
+      const time = target.getCurrentTime();
+      if (time < range.end) {
+        lastSeek = -Infinity;
+      } else if (performance.now() - lastSeek >= 1000) {
+        // A seek is asynchronous. Give the player time to report its new position.
+        lastSeek = performance.now();
+        target.seekTo(range.start, true);
+      }
+    };
+    const timer = setInterval(check, 75);
+    return () => clearInterval(timer);
+  }, [playing, videoPlaying, error, v.loop, v.loopRange, hideControls]);
   return (
     <div
       ref={box}
@@ -685,6 +769,15 @@ export default function VideoBox({
               )}
               <button
                 type="button"
+                title="区間リピートの設定"
+                aria-label="区間リピートの設定"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={editLoopRange}
+              >
+                <Timer size={17} />
+              </button>
+              <button
+                type="button"
                 title={collapsed ? '折りたたみを解除' : '動画を折りたたむ'}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => onChange({ ...v, collapsed: !v.collapsed })}
@@ -745,6 +838,15 @@ export default function VideoBox({
           </>,
           controls,
         )}
+      {editingRange && (
+        <VideoLoopEditor
+          range={v.loopRange}
+          getDuration={getDuration}
+          getCurrentTime={getCurrentTime}
+          onSave={saveLoopRange}
+          onClose={finishLoopEdit}
+        />
+      )}
     </div>
   );
 }

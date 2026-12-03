@@ -117,7 +117,12 @@ describe('editable Lectern project files', () => {
 
   it('preserves video playback settings alongside video placements from older projects', async () => {
     const video = { ...bounds, id: 'video', videoId: 'M7lc1UVf-VE' };
-    const videos = [video, { ...video, id: 'looping-video', loop: true, hideControls: true }];
+    const videos = [
+      video,
+      { ...video, id: 'looping-video', loop: true, hideControls: true },
+      { ...video, id: 'interval-on', loop: true, loopRange: { start: 0, end: 9.5 } },
+      { ...video, id: 'interval-off', loop: false, loopRange: { start: 3.25, end: 9.5 } },
+    ];
     project.pages[0].videos = videos;
     const file = await exportProjectFile(project);
     projects.clear();
@@ -125,6 +130,24 @@ describe('editable Lectern project files', () => {
 
     const { project: restored } = await prepareProjectFile(new File([file], '資料.lectern'));
     expect(restored.pages[0].videos).toEqual(videos);
+  });
+
+  it('rejects malformed video loop intervals in imported projects', () => {
+    for (const loopRange of [
+      null,
+      [],
+      { start: 1 },
+      { start: '3', end: 9 },
+      { start: -1, end: 9 },
+      { start: 3, end: 3 },
+      { start: 9, end: 3 },
+      { start: 3, end: Infinity },
+      { start: NaN, end: 9 },
+    ]) {
+      const video = { ...bounds, id: 'interval', videoId: 'M7lc1UVf-VE', loopRange };
+      const pages = [{ ...project.pages[0], videos: [video] }];
+      expect(() => validateProject({ ...project, pages })).toThrow('データ形式が不正');
+    }
   });
 
   it('compares the actual PDF even if the embedded source ID matches a local PDF', async () => {

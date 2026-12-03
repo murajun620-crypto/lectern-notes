@@ -83,7 +83,7 @@ async function mockYoutube(page: Page) {
           constructor(el, options) {
             this.options = options;
             this.muted = false;
-            this.time = 0;
+            this.time = options.playerVars?.start ?? 0;
             this.volume = 100;
             this.state = -1;
             this.calls = [];
@@ -96,8 +96,9 @@ async function mockYoutube(page: Page) {
             this.iframe.addEventListener('mock-ended', () => this.changeState(0));
             this.iframe.addEventListener('mock-progress', ({ detail }) => {
               this.time = detail.time;
-              this.volume = detail.volume;
+              this.volume = detail.volume ?? this.volume;
             });
+            this.iframe.addEventListener('mock-read-time', ({ detail }) => { detail.time = this.time; });
           }
           record(action) {
             this.calls.push(action);
@@ -111,6 +112,7 @@ async function mockYoutube(page: Page) {
           unMute() { this.muted = false; this.record('unmute'); }
           isMuted() { return this.muted; }
           getCurrentTime() { return this.time; }
+          getDuration() { return 20; }
           getVolume() { return this.volume; }
           getPlayerState() { return this.state; }
           setVolume(volume) { this.volume = volume; this.record(['volume', volume]); }
@@ -2061,6 +2063,102 @@ test('YouTube loop replays in place and the per-video setting survives reopening
   await expect(toolbarLoop).toHaveAttribute('aria-pressed', 'false');
   await iframe.dispatchEvent('mock-ended');
   await expect(iframe).toHaveCount(0);
+});
+
+test('YouTube interval repeat seeks within the video and remembers the saved range', async ({
+  page,
+}) => {
+  await mockYoutube(page);
+  await demo(page);
+  await page.getByRole('button', { name: 'YouTube挿入' }).click();
+  await page.getByLabel('YouTube URL').fill('https://youtu.be/M7lc1UVf-VE');
+  await page.getByRole('button', { name: 'このページに追加' }).click();
+
+  const box = page.getByTestId('video-box');
+  const iframe = box.getByTitle('YouTube動画', { exact: true });
+  const play = box.getByRole('button', { name: '動画をページ内で再生' });
+  const loop = page.getByRole('button', { name: '繰り返し再生', exact: true });
+  const settings = page.getByRole('button', { name: '区間リピートの設定', exact: true });
+  const dialog = page.getByRole('dialog', { name: '区間リピートの設定' });
+  const start = dialog.getByLabel('開始位置', { exact: true });
+  const end = dialog.getByLabel('終了位置', { exact: true });
+  const save = dialog.getByRole('button', { name: '区間を保存' });
+  const progress = (time: number) =>
+    iframe.evaluate(
+      (el, time) => el.dispatchEvent(new CustomEvent('mock-progress', { detail: { time } })),
+      time,
+    );
+  const currentTime = () =>
+    iframe.evaluate((el) => {
+      const detail = { time: -1 };
+      el.dispatchEvent(new CustomEvent('mock-read-time', { detail }));
+      return detail.time;
+    });
+  const storedVideo = async () => (await stored(page))[0]?.pages[0].videos[0];
+
+  await play.click();
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  await progress(3.25);
+  await settings.click();
+  await dialog.getByRole('button', { name: '現在の再生位置を開始位置に設定' }).click();
+  await end.fill('2');
+  await save.click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await end.fill('21');
+  await save.click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await end.fill('9.5');
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await expect(loop).toHaveAttribute('aria-pressed', 'true');
+  await expect
+    .poll(async () => (await storedVideo())?.loopRange)
+    .toEqual({ start: 3.25, end: 9.5 });
+  await expect.poll(currentTime).toBe(3.25);
+
+  await progress(9.6);
+  await expect.poll(currentTime).toBe(3.25);
+  await expect(iframe).toHaveAttribute('data-mock-instance', '1');
+  await loop.click();
+  await progress(12);
+  await expect.poll(async () => (await storedVideo())?.loop).toBe(false);
+  expect(await currentTime()).toBe(12);
+  await loop.click();
+  await expect.poll(currentTime).toBe(3.25);
+  await expect.poll(async () => (await storedVideo())?.loop).toBe(true);
+
+  await page.reload();
+  await box.getByRole('button', { name: 'サムネイルを選択' }).click({ position: { x: 3, y: 3 } });
+  await settings.click();
+  await expect(start).toBeVisible();
+  await expect(end).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '区間を解除' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await play.click();
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  await expect.poll(currentTime).toBe(3.25);
+  await progress(9.6);
+  await expect.poll(currentTime).toBe(3.25);
+  await settings.click();
+  await dialog.getByRole('button', { name: '区間を解除' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(loop).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(async () => (await storedVideo())?.loopRange).toBeUndefined();
+  await iframe.dispatchEvent('mock-ended');
+  await expect.poll(currentTime).toBe(0);
+
+  // A short video can end while the lecturer is still marking its range.
+  await loop.click();
+  await settings.click();
+  await progress(20);
+  await iframe.dispatchEvent('mock-ended');
+  await expect(box).toHaveAttribute('data-player-state', '0');
+  await dialog.getByRole('button', { name: '現在の再生位置を終了位置に設定' }).click();
+  await start.fill('3');
+  await save.click();
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  await expect.poll(currentTime).toBe(3);
 });
 
 test('hiding the YouTube controls preserves playback and keeps them hidden through a loop', async ({
