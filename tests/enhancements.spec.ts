@@ -84,7 +84,6 @@ async function mockYoutube(page: Page) {
             this.options = options;
             this.muted = false;
             this.time = 0;
-            this.duration = 0;
             this.volume = 100;
             this.state = -1;
             this.calls = [];
@@ -97,8 +96,7 @@ async function mockYoutube(page: Page) {
             this.iframe.addEventListener('mock-ended', () => this.changeState(0));
             this.iframe.addEventListener('mock-progress', ({ detail }) => {
               this.time = detail.time;
-              this.duration = detail.duration ?? this.duration;
-              this.volume = detail.volume ?? this.volume;
+              this.volume = detail.volume;
             });
           }
           record(action) {
@@ -113,8 +111,6 @@ async function mockYoutube(page: Page) {
           unMute() { this.muted = false; this.record('unmute'); }
           isMuted() { return this.muted; }
           getCurrentTime() { return this.time; }
-          getDuration() { return this.duration; }
-          getPlaybackRate() { return 1; }
           getVolume() { return this.volume; }
           getPlayerState() { return this.state; }
           setVolume(volume) { this.volume = volume; this.record(['volume', volume]); }
@@ -2065,62 +2061,6 @@ test('YouTube loop replays in place and the per-video setting survives reopening
   await expect(toolbarLoop).toHaveAttribute('aria-pressed', 'false');
   await iframe.dispatchEvent('mock-ended');
   await expect(iframe).toHaveCount(0);
-});
-
-test('YouTube loops can seek before ending without restarting the player', async ({ page }) => {
-  await page.clock.install();
-  await mockYoutube(page);
-  await demo(page);
-  await page.getByRole('button', { name: 'YouTube挿入' }).click();
-  await page.getByLabel('YouTube URL').fill('https://youtu.be/M7lc1UVf-VE');
-  await page.getByRole('button', { name: 'このページに追加' }).click();
-
-  const box = page.getByTestId('video-box');
-  const iframe = box.getByTitle('YouTube動画', { exact: true });
-  const loop = page.getByRole('button', { name: '繰り返し再生', exact: true });
-  const progress = (time: number, duration = 10.65) =>
-    iframe.evaluate(
-      (frame, detail) => frame.dispatchEvent(new CustomEvent('mock-progress', { detail })),
-      { time, duration },
-    );
-  const startup = ['mute', 'play:muted'];
-
-  await box.getByRole('button', { name: '動画をページ内で再生', exact: true }).click();
-  await expect(box).toHaveAttribute('data-player-state', '1');
-  await expect(loop).toHaveAttribute('aria-pressed', 'false');
-  await progress(10.5);
-  await page.clock.runFor(1600);
-  await expect(iframe).toHaveAttribute('data-mock-calls', JSON.stringify(startup));
-
-  await progress(8);
-  await loop.click();
-  await page.clock.runFor(1600);
-  await expect(iframe).toHaveAttribute('data-mock-calls', JSON.stringify(startup));
-  await page.getByRole('button', { name: '動画を一時停止', exact: true }).click();
-  await expect(box).toHaveAttribute('data-player-state', '2');
-  await progress(10.5);
-  await page.clock.runFor(1600);
-  await expect(iframe).toHaveAttribute('data-mock-calls', JSON.stringify([...startup, 'pause']));
-
-  await progress(8);
-  await page.getByRole('button', { name: '動画を再生', exact: true }).click();
-  await expect(box).toHaveAttribute('data-player-state', '1');
-  await page.clock.runFor(1600);
-  // The IFrame API can report a rounded duration after a seek.
-  await progress(8, 11);
-  await page.clock.runFor(1600);
-  await progress(10.5, 11);
-  await page.clock.runFor(200);
-  const rewound = [...startup, 'pause', 'play:muted', ['seek', 0, true]];
-  expect(await iframe.getAttribute('data-mock-calls')).toBe(JSON.stringify(rewound));
-  await expect(iframe).toHaveAttribute('data-mock-instance', '1');
-  await expect(box).toHaveAttribute('data-player-state', '1');
-
-  await loop.click();
-  await expect(loop).toHaveAttribute('aria-pressed', 'false');
-  await progress(10.5);
-  await page.clock.runFor(1600);
-  await expect(iframe).toHaveAttribute('data-mock-calls', JSON.stringify(rewound));
 });
 
 test('hiding the YouTube controls preserves playback and keeps them hidden through a loop', async ({

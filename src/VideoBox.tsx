@@ -135,8 +135,6 @@ type Player = {
   loadVideoById(start: VideoStart): void;
   cueVideoById(start: VideoStart): void;
   getCurrentTime(): number;
-  getDuration(): number;
-  getPlaybackRate(): number;
   getPlayerState(): number;
   getVolume(): number;
   setVolume(volume: number): void;
@@ -145,14 +143,6 @@ type Player = {
   isMuted(): boolean;
   getIframe(): HTMLIFrameElement;
 };
-type LoopClock = {
-  player: Player;
-  duration: number;
-  reportedDuration: number;
-  stableSince: number;
-  waitingForRewind: boolean;
-};
-const loopLeadSeconds = 0.24;
 type YT = { Player: new (el: HTMLElement, options: Record<string, unknown>) => Player };
 declare global {
   interface Window {
@@ -238,7 +228,6 @@ export default function VideoBox({
     host = useRef<HTMLDivElement>(null),
     player = useRef<Player | undefined>(undefined);
   const resumePlayback = useRef<PlaybackSnapshot | undefined>(undefined);
-  const loopClock = useRef<LoopClock | null>(null);
   // YouTube's callbacks use the latest settings without recreating the active player.
   const currentVideo = useRef({ video: v, onChange, playing });
   useLayoutEffect(() => {
@@ -522,69 +511,10 @@ export default function VideoBox({
         }
       }
       target?.destroy();
-      loopClock.current = null;
       player.current = undefined;
       host.current?.replaceChildren();
     };
   }, [playing, v.videoId, hideControls, close]);
-
-  useEffect(() => {
-    const target = player.current;
-    if (!playing || !v.loop || !videoPlaying || error || !target) return;
-    const clock =
-      loopClock.current?.player === target
-        ? loopClock.current
-        : {
-            player: target,
-            duration: 0,
-            reportedDuration: 0,
-            stableSince: performance.now(),
-            waitingForRewind: false,
-          };
-    loopClock.current = clock;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const check = () => {
-      if (player.current !== target || !currentVideo.current.video.loop) return;
-      let delay = 100;
-      if (target.getPlayerState() === 1) {
-        const now = performance.now();
-        const duration = target.getDuration();
-        const time = target.getCurrentTime();
-        if (Number.isFinite(duration) && duration > 0 && Number.isFinite(time) && time >= 0) {
-          if (duration !== clock.reportedDuration) {
-            // Some seeks replace the precise duration with its whole-second value.
-            const rounded =
-              Number.isInteger(duration) &&
-              !Number.isInteger(clock.duration) &&
-              Math.abs(duration - clock.duration) < 1;
-            if (!rounded) clock.duration = duration;
-            clock.reportedDuration = duration;
-            clock.stableSince = now;
-            clock.waitingForRewind = false;
-          }
-          const lead = Math.min(loopLeadSeconds, clock.duration / 10);
-          const left = clock.duration - time;
-          if (left > lead) clock.waitingForRewind = false;
-          // A live stream reports a growing duration. Wait for a stable end time.
-          if (
-            left > 0 &&
-            left <= lead &&
-            now - clock.stableSince >= 1000 &&
-            !clock.waitingForRewind
-          ) {
-            clock.waitingForRewind = true;
-            // Seeking while playing keeps playback active through the loop boundary.
-            target.seekTo(0, true);
-          }
-          const rate = target.getPlaybackRate();
-          if (left > 0 && left <= Math.max(1, rate)) delay = 32;
-        }
-      }
-      timer = setTimeout(check, delay);
-    };
-    check();
-    return () => clearTimeout(timer);
-  }, [playing, v.loop, videoPlaying, error, hideControls]);
   return (
     <div
       ref={box}
