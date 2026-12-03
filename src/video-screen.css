@@ -1,0 +1,125 @@
+dialog.video-screen {
+  box-sizing: border-box;
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+  background: transparent;
+}
+
+dialog.video-screen:modal {
+  position: fixed;
+  height: 100dvh;
+  display: grid;
+  grid-template:
+    'return' auto
+    'video' minmax(0, 1fr)
+    'status' auto
+    'controls' auto / minmax(0, 1fr);
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  background: #101513;
+  color: #f3f5f3;
+  user-select: none;
+}
+
+.video-screen::backdrop {
+  background: #101513;
+  backdrop-filter: none;
+}
+.video-screen-header {
+  grid-area: return;
+  display: flex;
+  justify-content: center;
+}
+.video-screen-grip {
+  min-width: 104px;
+  min-height: 44px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 4px;
+  padding: 2px 14px;
+  color: inherit;
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+}
+.video-screen-grip::before {
+  content: '';
+  width: 32px;
+  height: 4px;
+  border-radius: 4px;
+  background: #bac3bf;
+}
+.video-screen:modal .video-screen-area {
+  grid-area: video;
+  display: grid;
+  place-items: center;
+  container-type: size;
+}
+.video-screen:modal .video-screen-picture {
+  position: relative;
+  width: min(100cqw, calc(100cqh * var(--video-aspect)));
+  aspect-ratio: var(--video-aspect);
+}
+/* The PDF layout sets these inline to scale small thumbnails. */
+.video-screen:modal .player-host {
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  transform: none !important;
+}
+.video-screen:modal .player-host iframe {
+  border-radius: 0;
+}
+.video-screen:modal .video-status {
+  grid-area: status;
+  justify-self: center;
+  position: static;
+  width: auto;
+  max-width: 100%;
+}
+.video-screen-controls {
+  grid-area: controls;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+}
+.video-screen-controls button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+}
+.video-screen-controls button[aria-pressed='true'] {
+  background: #34483d;
+  color: #deeedf;
+}
+.video-screen-controls button:focus-visible,
+.video-screen-grip:focus-visible {
+  outline: 2px solid #c3dfc8;
+  outline-offset: -2px;
+}

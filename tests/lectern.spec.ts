@@ -464,6 +464,9 @@ test('YouTube placement controls appear on selection and stay available in fulls
 
   await unmute.click();
   await expect(mute).toBeVisible();
+  await page.getByRole('button', { name: 'PDFに戻る', exact: true }).click();
+  await expect(page.getByRole('button', { name: '全画面表示を終了', exact: true })).toBeVisible();
+  await expect(mute).toBeVisible();
   await mute.click();
   await unmute.click();
   await expect(mute).toBeVisible();

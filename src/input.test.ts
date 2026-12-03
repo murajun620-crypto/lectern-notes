@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { effectiveTool, PalmGuard } from './input';
-import { enlargedVideoRect, initialVideoRect, playerViewport, resizeVideo } from './video-layout';
+import { initialVideoRect, playerViewport, resizeVideo } from './video-layout';
 import { penKinds, penOutline, drawLaser, strokeCenterline } from './model';
 describe('automatic Pencil and finger routing', () => {
   it('keeps the last Pencil tool while hand mode remains available to mouse', () => {
@@ -74,15 +74,6 @@ describe('small thumbnail and independent playback geometry', () => {
     const player = playerViewport(small, 0.8, 2);
     expect(player.width).toBeGreaterThanOrEqual(200);
     expect(player.height / player.width).toBeCloseTo(16 / 9);
-  });
-  it('keeps optional enlargement inside the paper without changing stored placement', () => {
-    const v = { id: 'v', videoId: 'M7lc1UVf-VE', x: 500, y: 780, width: 64, height: 36 };
-    const r = enlargedVideoRect(v, { width: 595.28, height: 841.89 }, 0.75);
-    expect(r.width / r.height).toBeCloseTo(16 / 9);
-    expect(r.width * 0.75).toBeCloseTo(360);
-    expect(r.x + r.width).toBeLessThanOrEqual(595.28);
-    expect(r.y + r.height).toBeLessThanOrEqual(841.89);
-    expect(v.width).toBe(64);
   });
 });
 describe('smooth pressure-bearing stroke outline', () => {
