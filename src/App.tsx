@@ -86,6 +86,7 @@ import MediaFocus, {
   type MediaFocusOrigin,
 } from './MediaFocus';
 import { matchesTag, ProjectTagForm, TagFilter } from './ProjectTags';
+import { rememberSubjects } from './subject-history';
 import { PdfShare } from './PdfShare';
 import { demoFile, exportPdf, importPdf, releasePdfs, renderPage } from './pdf';
 import Stage, { type StageLocation } from './Stage';
@@ -275,6 +276,11 @@ const inkPalettes = {
   },
 } as const;
 type WritingTool = keyof typeof inkPalettes;
+function rememberProjectSubjects(projects: Pick<Project, 'subject'>[]) {
+  return rememberSubjects(projects.flatMap((p) => (p.subject ? [p.subject] : []))).catch(() => {
+    // Tag edits are already saved in the project even if history storage is unavailable.
+  });
+}
 class EditorSaveError extends Error {}
 type Dialog =
   | { kind: 'rename'; id: string; value: string }
@@ -544,6 +550,7 @@ export default function App() {
     void listProjects()
       .then((items) => {
         setProjects(items);
+        void rememberProjectSubjects(items);
         try {
           const last = items.find((p) => p.id === localStorage.getItem('lectern.active'));
           if (last) {
@@ -839,6 +846,7 @@ export default function App() {
       /* Optional last-opened preference. */
     }
     savedSnapshot.current = p;
+    void rememberProjectSubjects([p]);
     setSaved(true);
     setSaveIssue('');
     setProject(p);
@@ -2216,6 +2224,7 @@ export default function App() {
                 await setProjectTags(tagging.id, tags);
                 setProjects(await listProjects());
               }
+              await rememberProjectSubjects([tagging, tags]);
               setDialog((open) => (open === dialog ? null : open));
             }}
           />

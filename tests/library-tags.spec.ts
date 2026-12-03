@@ -83,6 +83,56 @@ test('library combines subject, academic year and name filters and can clear tag
   await expect(titles).toHaveText([original]);
 });
 
+test('previously used subjects can be selected after their last handout is retagged', async ({
+  page,
+}) => {
+  await openSample(page);
+  const exportMenu = page.locator('.export-menu > summary');
+  const edit = page.getByRole('button', { name: '科目・年度を編集', exact: true });
+  const dialog = page.getByRole('dialog', { name: '科目・年度を編集' });
+  const history = dialog.getByRole('combobox', { name: '登録済みの科目名から選択', exact: true });
+  const subject = dialog.getByLabel('科目名', { exact: true });
+  const save = dialog.getByRole('button', { name: '保存する' });
+
+  await exportMenu.click();
+  await edit.click();
+  await saveTags(page, '材料力学', '2026');
+  await exportMenu.click();
+  await edit.click();
+  await saveTags(page, '加工学', '2026');
+  await returnToLibrary(page);
+  await page.reload();
+  const titles = page.locator('.project-open h3');
+  const original = await titles.innerText();
+  const copy = original + ' のコピー';
+  const filter = page.getByLabel('科目で絞り込む', { exact: true });
+  await expect(filter.getByRole('option', { name: '材料力学', exact: true })).toHaveCount(0);
+  await page.getByLabel(`${original}のメニュー`, { exact: true }).click();
+  await page.getByRole('button', { name: '複製', exact: true }).click();
+  await expect(titles).toHaveCount(2);
+
+  await editFromLibrary(page, copy);
+  await expect(subject).toHaveValue('加工学');
+  await expect(history.getByRole('option', { name: '加工学', exact: true })).toHaveCount(1);
+  await history.selectOption({ label: '材料力学' });
+  await expect(subject).toHaveValue('材料力学');
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await filter.selectOption({ label: '材料力学' });
+  await expect(titles).toHaveText([copy]);
+
+  await page.locator('.project-open').click();
+  await exportMenu.click();
+  await edit.click();
+  await expect(subject).toHaveValue('材料力学');
+  await history.selectOption({ label: '加工学' });
+  await expect(subject).toHaveValue('加工学');
+  await dialog.getByRole('button', { name: 'キャンセル' }).click();
+  await exportMenu.click();
+  await edit.click();
+  await expect(subject).toHaveValue('材料力学');
+});
+
 test('editor tags round-trip in backups and handouts from before tags remain editable', async ({
   page,
 }) => {

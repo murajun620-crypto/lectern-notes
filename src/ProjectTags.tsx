@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Project } from './model';
+import { listSubjectHistory } from './subject-history';
 
 export type ProjectTags = Pick<Project, 'subject' | 'academicYear'>;
 
@@ -57,6 +58,23 @@ export function ProjectTagForm({
   const [year, setYear] = useState(project.academicYear || '');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [history, setHistory] = useState<string[]>([]);
+  useEffect(() => {
+    let open = true;
+    void listSubjectHistory()
+      .then((names) => {
+        if (open) setHistory(names);
+      })
+      .catch(() => {
+        // Subjects from the library remain available if history cannot be read.
+      });
+    return () => {
+      open = false;
+    };
+  }, []);
+  const choices = [
+    ...new Set([...subjects, ...history, project.subject].filter((s): s is string => !!s)),
+  ].sort((a, b) => a.localeCompare(b, 'ja'));
   return (
     <form
       onSubmit={async (e) => {
@@ -84,23 +102,42 @@ export function ProjectTagForm({
     >
       <p className="tag-project-name">{project.name}</p>
       <div className="tag-fields">
-        <label className="field-label">
-          科目名
-          <input
-            className="text-input"
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            list="lectern-subjects"
-            maxLength={80}
-            placeholder="例：物理学"
-            autoFocus
-          />
+        <div>
+          <label className="field-label">
+            科目名
+            <input
+              className="text-input"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              list="lectern-subjects"
+              maxLength={80}
+              placeholder="例：物理学"
+            />
+          </label>
           <datalist id="lectern-subjects">
-            {subjects.map((tag) => (
-              <option key={tag} value={tag} />
+            {choices.map((name) => (
+              <option key={name} value={name} />
             ))}
           </datalist>
-        </label>
+          {choices.length > 0 && (
+            <select
+              className="text-input subject-picker"
+              aria-label="登録済みの科目名から選択"
+              value=""
+              onChange={(e) => setSubject(e.target.value)}
+              disabled={saving}
+            >
+              <option value="" disabled>
+                登録済みから選択
+              </option>
+              {choices.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
         <label className="field-label">
           年度
           <input

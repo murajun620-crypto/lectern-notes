@@ -513,6 +513,12 @@ h3 {
 .tag-fields input {
   margin-top: 7px;
 }
+.tag-fields .subject-picker {
+  height: 44px;
+  padding: 0 6px;
+  color: #384c3a;
+  text-overflow: ellipsis;
+}
 .tag-project-name,
 .pdf-share-name {
   margin-bottom: 20px;
