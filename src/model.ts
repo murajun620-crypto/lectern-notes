@@ -29,6 +29,7 @@ export type Video = {
   height: number;
   collapsed?: boolean;
   loop?: boolean;
+  hideControls?: boolean;
 };
 export type MediaInk = {
   width: number;

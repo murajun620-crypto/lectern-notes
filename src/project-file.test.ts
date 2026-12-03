@@ -115,9 +115,9 @@ describe('editable Lectern project files', () => {
     expect(prepared.project.pages.slice(-2)).toEqual(sheets);
   });
 
-  it('preserves a video loop setting alongside video placements from older projects', async () => {
+  it('preserves video playback settings alongside video placements from older projects', async () => {
     const video = { ...bounds, id: 'video', videoId: 'M7lc1UVf-VE' };
-    const videos = [video, { ...video, id: 'looping-video', loop: true }];
+    const videos = [video, { ...video, id: 'looping-video', loop: true, hideControls: true }];
     project.pages[0].videos = videos;
     const file = await exportProjectFile(project);
     projects.clear();

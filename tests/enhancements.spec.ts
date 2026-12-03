@@ -78,25 +78,55 @@ async function mockYoutube(page: Page) {
     route.fulfill({
       contentType: 'application/javascript',
       body: `
+        let instance = 0;
         window.YT = { Player: class {
           constructor(el, options) {
+            this.options = options;
             this.muted = false;
+            this.time = 0;
+            this.volume = 100;
+            this.state = -1;
             this.calls = [];
             this.iframe = document.createElement('iframe');
             this.iframe.src = 'about:blank';
+            this.iframe.dataset.mockInstance = String(++instance);
+            this.iframe.dataset.mockControls = String(options.playerVars?.controls);
             el.replaceWith(this.iframe);
             setTimeout(() => options.events.onReady({ target: this }), 20);
-            this.iframe.addEventListener('mock-ended', () => options.events.onStateChange({ data: 0, target: this }));
+            this.iframe.addEventListener('mock-ended', () => this.changeState(0));
+            this.iframe.addEventListener('mock-progress', ({ detail }) => {
+              this.time = detail.time;
+              this.volume = detail.volume;
+            });
           }
           record(action) {
             this.calls.push(action);
             this.iframe.dataset.mockCalls = JSON.stringify(this.calls);
           }
+          changeState(state) {
+            this.state = state;
+            setTimeout(() => this.options.events.onStateChange({ data: state, target: this }), 0);
+          }
           mute() { this.muted = true; this.record('mute'); }
           unMute() { this.muted = false; this.record('unmute'); }
           isMuted() { return this.muted; }
-          seekTo(seconds, allowSeekAhead) { this.record(['seek', seconds, allowSeekAhead]); }
-          playVideo() { this.record(this.muted ? 'play:muted' : 'play:audible'); }
+          getCurrentTime() { return this.time; }
+          getVolume() { return this.volume; }
+          getPlayerState() { return this.state; }
+          setVolume(volume) { this.volume = volume; this.record(['volume', volume]); }
+          seekTo(seconds, allowSeekAhead) { this.time = seconds; this.record(['seek', seconds, allowSeekAhead]); }
+          playVideo() { this.record(this.muted ? 'play:muted' : 'play:audible'); this.changeState(1); }
+          pauseVideo() { this.record('pause'); this.changeState(2); }
+          loadVideoById({ videoId, startSeconds }) {
+            this.time = startSeconds;
+            this.record(['load', videoId, startSeconds]);
+            this.changeState(1);
+          }
+          cueVideoById({ videoId, startSeconds }) {
+            this.time = startSeconds;
+            this.record(['cue', videoId, startSeconds]);
+            this.changeState(5);
+          }
           getIframe() { return this.iframe; }
           destroy() { this.iframe.remove(); }
         } };
@@ -2031,6 +2061,86 @@ test('YouTube loop replays in place and the per-video setting survives reopening
   await expect(toolbarLoop).toHaveAttribute('aria-pressed', 'false');
   await iframe.dispatchEvent('mock-ended');
   await expect(iframe).toHaveCount(0);
+});
+
+test('hiding the YouTube controls preserves playback and keeps them hidden through a loop', async ({
+  page,
+}) => {
+  const videoId = 'M7lc1UVf-VE';
+  await mockYoutube(page);
+  await demo(page);
+  await page.getByRole('button', { name: 'YouTube挿入' }).click();
+  await page.getByLabel('YouTube URL').fill(`https://youtu.be/${videoId}`);
+  await page.getByRole('button', { name: 'このページに追加' }).click();
+
+  const box = page.getByTestId('video-box');
+  const iframe = box.getByTitle('YouTube動画', { exact: true });
+  const play = box.getByRole('button', { name: '動画をページ内で再生', exact: true });
+  const hide = page.getByRole('button', { name: 'YouTubeの操作バーを隠す', exact: true });
+  const pause = page.getByRole('button', { name: '動画を一時停止', exact: true });
+  const resume = page.getByRole('button', { name: '動画を再生', exact: true });
+  const mockProgress = (time: number, volume: number) =>
+    iframe.evaluate(
+      (frame, detail) => frame.dispatchEvent(new CustomEvent('mock-progress', { detail })),
+      {
+        time,
+        volume,
+      },
+    );
+  const calls = async () => JSON.parse((await iframe.getAttribute('data-mock-calls')) ?? '[]');
+
+  await play.click();
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  await expect(iframe).toHaveAttribute('data-mock-controls', '0');
+  await expect(hide).toHaveAttribute('aria-pressed', 'true');
+  await hide.click();
+  await expect(iframe).toHaveAttribute('data-mock-controls', '1');
+  await expect(hide).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: '動画のミュートを解除', exact: true }).click();
+  await page.getByRole('button', { name: '繰り返し再生', exact: true }).click();
+  await mockProgress(13.25, 37);
+
+  await hide.click();
+  await expect(hide).toHaveAttribute('aria-pressed', 'true');
+  await expect(hide).toHaveAttribute('title', 'YouTubeの操作バーを表示');
+  await expect(iframe).toHaveAttribute('data-mock-instance', '3');
+  await expect(iframe).toHaveAttribute('data-mock-controls', '0');
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  expect(await calls()).toEqual(
+    expect.arrayContaining([['load', videoId, 13.25], ['volume', 37], 'unmute']),
+  );
+
+  await iframe.dispatchEvent('mock-ended');
+  await expect
+    .poll(async () => (await calls()).slice(-2))
+    .toEqual([['seek', 0, true], 'play:audible']);
+  await expect(iframe).toHaveAttribute('data-mock-instance', '3');
+  await expect(iframe).toHaveAttribute('data-mock-controls', '0');
+
+  await mockProgress(4.5, 37);
+  await pause.click();
+  await expect(box).toHaveAttribute('data-player-state', '2');
+  await resume.click();
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  await pause.click();
+  await expect(box).toHaveAttribute('data-player-state', '2');
+  await hide.click();
+  await expect(hide).toHaveAttribute('aria-pressed', 'false');
+  await expect(iframe).toHaveAttribute('data-mock-instance', '4');
+  await expect(iframe).toHaveAttribute('data-mock-controls', '1');
+  await expect(box).toHaveAttribute('data-player-state', '5');
+  expect(await calls()).toEqual(
+    expect.arrayContaining([['cue', videoId, 4.5], ['volume', 37], 'unmute']),
+  );
+  expect(await calls()).not.toContain('play:audible');
+  await expect
+    .poll(async () => (await stored(page))[0]?.pages[0].videos[0]?.hideControls)
+    .toBe(false);
+
+  await page.reload();
+  await play.click();
+  await expect(iframe).toHaveAttribute('data-mock-controls', '1');
+  await expect(hide).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('finger taps outside a video keep playback running in normal and fullscreen views', async ({

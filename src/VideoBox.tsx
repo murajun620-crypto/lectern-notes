@@ -2,7 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom';
 import {
   Play,
+  Pause,
   X,
+  Eye,
+  EyeOff,
   GripHorizontal,
   ExternalLink,
   Trash2,
@@ -35,15 +38,43 @@ export type PlaybackActions = {
   toggleMute: () => void;
   loop: boolean | null;
   toggleLoop: () => void;
+  controlsHidden: boolean | null;
+  toggleControls: () => void;
+  playingWithoutControls: boolean | null;
+  togglePlayback: () => void;
   close: () => void;
 };
 export type RegisterPlayback = (key: string, actions: PlaybackActions | null) => void;
 
 export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
-  const { enlarged, canResize, toggleSize, muted, toggleMute, loop, toggleLoop, close } = actions;
+  const {
+    enlarged,
+    canResize,
+    toggleSize,
+    muted,
+    toggleMute,
+    loop,
+    toggleLoop,
+    controlsHidden,
+    toggleControls,
+    playingWithoutControls,
+    togglePlayback,
+    close,
+  } = actions;
   const audioLabel = muted ? '動画のミュートを解除' : '動画をミュート';
+  const playbackLabel = playingWithoutControls ? '動画を一時停止' : '動画を再生';
   return (
     <>
+      {playingWithoutControls !== null && (
+        <button
+          type="button"
+          title={playbackLabel}
+          aria-label={playbackLabel}
+          onClick={togglePlayback}
+        >
+          {playingWithoutControls ? <Pause size={18} /> : <Play size={18} />}
+        </button>
+      )}
       {canResize && (
         <button
           type="button"
@@ -69,6 +100,17 @@ export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
           <Repeat size={18} />
         </button>
       )}
+      {controlsHidden !== null && (
+        <button
+          type="button"
+          title={controlsHidden ? 'YouTubeの操作バーを表示' : 'YouTubeの操作バーを隠す'}
+          aria-label="YouTubeの操作バーを隠す"
+          aria-pressed={controlsHidden}
+          onClick={toggleControls}
+        >
+          {controlsHidden ? <Eye size={18} /> : <EyeOff size={18} />}
+        </button>
+      )}
       <button
         type="button"
         className="video-close"
@@ -83,11 +125,19 @@ export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
   );
 }
 
+type VideoStart = { videoId: string; startSeconds: number };
+type PlaybackSnapshot = { seconds: number; playing: boolean; muted: boolean; volume: number };
 type Player = {
   destroy(): void;
   playVideo(): void;
   pauseVideo(): void;
   seekTo(seconds: number, allowSeekAhead: boolean): void;
+  loadVideoById(start: VideoStart): void;
+  cueVideoById(start: VideoStart): void;
+  getCurrentTime(): number;
+  getPlayerState(): number;
+  getVolume(): number;
+  setVolume(volume: number): void;
   mute(): void;
   unMute(): void;
   isMuted(): boolean;
@@ -177,11 +227,12 @@ export default function VideoBox({
   const box = useRef<HTMLDivElement>(null),
     host = useRef<HTMLDivElement>(null),
     player = useRef<Player | undefined>(undefined);
+  const resumePlayback = useRef<PlaybackSnapshot | undefined>(undefined);
   // YouTube's callbacks use the latest settings without recreating the active player.
-  const currentVideo = useRef({ video: v, onChange });
+  const currentVideo = useRef({ video: v, onChange, playing });
   useLayoutEffect(() => {
-    currentVideo.current = { video: v, onChange };
-  }, [v, onChange]);
+    currentVideo.current = { video: v, onChange, playing };
+  }, [v, onChange, playing]);
   const drag = useRef<{
     x: number;
     y: number;
@@ -214,6 +265,18 @@ export default function VideoBox({
     currentVideo.current.video = next;
     onChange(next);
   }, []);
+  const toggleControls = useCallback(() => {
+    const { video, onChange } = currentVideo.current;
+    const next = { ...video, hideControls: video.hideControls === false };
+    currentVideo.current.video = next;
+    onChange(next);
+  }, []);
+  const hideControls = v.hideControls !== false;
+  const videoPlaying = !blocked && (playbackState === 1 || playbackState === 3);
+  const togglePlayback = useCallback(() => {
+    if (videoPlaying) player.current?.pauseVideo();
+    else player.current?.playVideo();
+  }, [videoPlaying]);
   const close = useCallback(() => onClosePlayback(playbackKey), [playbackKey, onClosePlayback]);
   const compact = shown.width * scale < 180;
   const align =
@@ -247,6 +310,8 @@ export default function VideoBox({
   );
   const audioState = error ? null : muted;
   const loopState = error ? null : v.loop === true;
+  const controlsState = audioState === null ? null : hideControls;
+  const playingWithoutControls = controlsState === true ? videoPlaying : null;
   const actions = useMemo<PlaybackActions>(
     () => ({
       enlarged,
@@ -256,12 +321,35 @@ export default function VideoBox({
       toggleMute,
       loop: loopState,
       toggleLoop,
+      controlsHidden: controlsState,
+      toggleControls,
+      playingWithoutControls,
+      togglePlayback,
       close,
     }),
-    [enlarged, canResize, toggleSize, audioState, toggleMute, loopState, toggleLoop, close],
+    [
+      enlarged,
+      canResize,
+      toggleSize,
+      audioState,
+      toggleMute,
+      loopState,
+      toggleLoop,
+      controlsState,
+      toggleControls,
+      playingWithoutControls,
+      togglePlayback,
+      close,
+    ],
   );
   const playbackWidth =
-    84 + (canResize ? 44 : 0) + (audioState !== null ? 44 : 0) + (loopState !== null ? 44 : 0);
+    84 +
+    44 *
+      (Number(canResize) +
+        Number(audioState !== null) +
+        Number(loopState !== null) +
+        Number(controlsState !== null) +
+        Number(playingWithoutControls !== null));
   const playbackHeight = 44;
   const playbackY = top >= playbackHeight + 10 ? top - playbackHeight - 6 : bottom + 6;
   const showLocalPlayback =
@@ -276,6 +364,7 @@ export default function VideoBox({
   }, [playing, showLocalPlayback, playbackKey, actions, registerPlayback]);
   const startPlayback = () => {
     onDeselect();
+    resumePlayback.current = undefined;
     setEnlarged(false);
     setMuted(null);
     setPlaybackState(-1);
@@ -291,11 +380,15 @@ export default function VideoBox({
   };
   useEffect(() => {
     if (!playing) return;
+    const resume = resumePlayback.current;
+    resumePlayback.current = undefined;
     let cancelled = false,
+      ready = false,
       timer: ReturnType<typeof setTimeout> | undefined,
       audioPoll: ReturnType<typeof setInterval> | undefined;
     setError('');
     setBlocked(false);
+    setMuted(null);
     setPlaybackState(-1);
     void loadApi()
       .then((YT) => {
@@ -314,10 +407,16 @@ export default function VideoBox({
           videoId: v.videoId,
           width: '100%',
           height: '100%',
-          playerVars: { playsinline: 1, controls: 1, rel: 0, origin: location.origin },
+          playerVars: {
+            playsinline: 1,
+            controls: hideControls ? 0 : 1,
+            rel: 0,
+            origin: location.origin,
+          },
           events: {
             onReady: ({ target }: { target: Player }) => {
               if (cancelled) return;
+              ready = true;
               clearTimeout(timer);
               const iframe = target.getIframe();
               if (iframe) {
@@ -325,9 +424,18 @@ export default function VideoBox({
                 iframe.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
                 iframe.referrerPolicy = 'strict-origin-when-cross-origin';
               }
-              target.mute();
-              setMuted(true);
-              target.playVideo();
+              const muted = resume?.muted ?? true;
+              if (muted) target.mute();
+              else target.unMute();
+              setMuted(muted);
+              if (resume) {
+                target.setVolume(resume.volume);
+                const start = { videoId: v.videoId, startSeconds: resume.seconds };
+                if (resume.playing) target.loadVideoById(start);
+                else target.cueVideoById(start);
+              } else {
+                target.playVideo();
+              }
               // YouTube has no mute-change event. Reflect changes from its own controls.
               audioPoll = setInterval(() => {
                 const value = target.isMuted();
@@ -378,11 +486,35 @@ export default function VideoBox({
       cancelled = true;
       clearTimeout(timer);
       clearInterval(audioPoll);
-      player.current?.destroy();
+      const target = player.current;
+      const next = currentVideo.current;
+      if (
+        next.playing &&
+        next.video.videoId === v.videoId &&
+        (next.video.hideControls !== false) !== hideControls
+      ) {
+        // Switching YouTube's startup parameter requires a fresh iframe.
+        if (ready && target) {
+          const state = target.getPlayerState();
+          const time = target.getCurrentTime();
+          const restarting = state === 0 && next.video.loop === true;
+          const hasPosition =
+            Number.isFinite(time) && (time !== 0 || (state !== -1 && state !== 5));
+          resumePlayback.current = {
+            seconds: restarting ? 0 : hasPosition ? Math.max(0, time) : (resume?.seconds ?? 0),
+            playing: restarting || state === 1 || state === 3,
+            muted: target.isMuted(),
+            volume: target.getVolume(),
+          };
+        } else {
+          resumePlayback.current = resume;
+        }
+      }
+      target?.destroy();
       player.current = undefined;
       host.current?.replaceChildren();
     };
-  }, [playing, v.videoId, close]);
+  }, [playing, v.videoId, hideControls, close]);
   return (
     <div
       ref={box}
@@ -423,7 +555,11 @@ export default function VideoBox({
                   </a>
                 </div>
               ) : (
-                <span role="status">動画内の ▶ をタップしてください</span>
+                <span role="status">
+                  {hideControls
+                    ? '再生操作の ▶ をタップしてください'
+                    : '動画内の ▶ をタップしてください'}
+                </span>
               )}
             </div>
           )}
