@@ -413,7 +413,8 @@ test('YouTube placement controls appear on selection and stay available in fulls
     .click({ position: { x: 4, y: 4 } });
   const r = (await handle.boundingBox())!;
   expect(r.height).toBeCloseTo(36, 0);
-  expect(r.width).toBeCloseTo(176, 0);
+  await expect(handle.getByRole('button', { name: '区間リピートの設定' })).toBeVisible();
+  expect(r.width).toBeCloseTo(210, 0);
   await page.mouse.move(r.x + 20, r.y + 10);
   await page.mouse.down();
   await page.mouse.move(r.x + 80, r.y + 30, { steps: 6 });
