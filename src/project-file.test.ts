@@ -115,6 +115,18 @@ describe('editable Lectern project files', () => {
     expect(prepared.project.pages.slice(-2)).toEqual(sheets);
   });
 
+  it('preserves a video loop setting alongside video placements from older projects', async () => {
+    const video = { ...bounds, id: 'video', videoId: 'M7lc1UVf-VE' };
+    const videos = [video, { ...video, id: 'looping-video', loop: true }];
+    project.pages[0].videos = videos;
+    const file = await exportProjectFile(project);
+    projects.clear();
+    assets.clear();
+
+    const { project: restored } = await prepareProjectFile(new File([file], '資料.lectern'));
+    expect(restored.pages[0].videos).toEqual(videos);
+  });
+
   it('compares the actual PDF even if the embedded source ID matches a local PDF', async () => {
     const file = await exportProjectFile(project);
     const zip = await JSZip.loadAsync(await file.slice(header.length).arrayBuffer());

@@ -81,16 +81,22 @@ async function mockYoutube(page: Page) {
         window.YT = { Player: class {
           constructor(el, options) {
             this.muted = false;
+            this.calls = [];
             this.iframe = document.createElement('iframe');
             this.iframe.src = 'about:blank';
             el.replaceWith(this.iframe);
             setTimeout(() => options.events.onReady({ target: this }), 20);
-            this.iframe.addEventListener('mock-ended', () => options.events.onStateChange({ data: 0 }));
+            this.iframe.addEventListener('mock-ended', () => options.events.onStateChange({ data: 0, target: this }));
           }
-          mute() { this.muted = true; }
-          unMute() { this.muted = false; }
+          record(action) {
+            this.calls.push(action);
+            this.iframe.dataset.mockCalls = JSON.stringify(this.calls);
+          }
+          mute() { this.muted = true; this.record('mute'); }
+          unMute() { this.muted = false; this.record('unmute'); }
           isMuted() { return this.muted; }
-          playVideo() {}
+          seekTo(seconds, allowSeekAhead) { this.record(['seek', seconds, allowSeekAhead]); }
+          playVideo() { this.record(this.muted ? 'play:muted' : 'play:audible'); }
           getIframe() { return this.iframe; }
           destroy() { this.iframe.remove(); }
         } };
@@ -1955,6 +1961,76 @@ test('a small Shorts placement plays upright at the saved size and can enlarge o
   await page.reload();
   await expect(page.getByTestId('video-box')).toBeVisible();
   expect((await stored(page))[0].pages[0].videos[0]).toEqual(savedVideo);
+});
+
+test('YouTube loop replays in place and the per-video setting survives reopening', async ({
+  page,
+}) => {
+  await mockYoutube(page);
+  await demo(page);
+  await page.getByRole('button', { name: 'YouTube挿入' }).click();
+  await page.getByLabel('YouTube URL').fill('https://youtu.be/M7lc1UVf-VE');
+  await page.getByRole('button', { name: 'このページに追加' }).click();
+
+  const play = page.getByRole('button', { name: '動画をページ内で再生', exact: true });
+  const iframe = page.getByTitle('YouTube動画', { exact: true });
+  const inline = page.getByRole('group', { name: '動画の再生操作', exact: true });
+  const toolbar = page.locator('.toolbar');
+  const repeat = { name: '繰り返し再生', exact: true };
+  const inlineLoop = inline.getByRole('button', repeat);
+  const toolbarLoop = toolbar.getByRole('button', repeat);
+  const zoom = page.getByLabel('表示倍率');
+
+  await play.click();
+  await expect(inlineLoop).toHaveAttribute('aria-pressed', 'false');
+  await inline.getByRole('button', { name: '動画のミュートを解除', exact: true }).click();
+  await inlineLoop.click();
+  await expect(inlineLoop).toHaveAttribute('aria-pressed', 'true');
+  await expect(iframe).toHaveAttribute(
+    'data-mock-calls',
+    JSON.stringify(['mute', 'play:muted', 'unmute']),
+  );
+
+  await iframe.dispatchEvent('mock-ended');
+  await iframe.dispatchEvent('mock-ended');
+  await expect(iframe).toHaveAttribute(
+    'data-mock-calls',
+    JSON.stringify([
+      'mute',
+      'play:muted',
+      'unmute',
+      ['seek', 0, true],
+      'play:audible',
+      ['seek', 0, true],
+      'play:audible',
+    ]),
+  );
+  await expect(inline.getByRole('button', { name: '動画をミュート', exact: true })).toBeVisible();
+  await expect.poll(async () => (await stored(page))[0]?.pages[0].videos[0]?.loop).toBe(true);
+
+  // The toolbar takes over the same controls when the video is outside the viewport.
+  await zoom.selectOption('10');
+  await expect(toolbarLoop).toHaveAttribute('aria-pressed', 'true');
+  await toolbar.getByRole('button', { name: '動画を閉じる', exact: true }).click();
+  await expect(iframe).toHaveCount(0);
+  await zoom.selectOption('1');
+  await play.click();
+  await expect(inlineLoop).toHaveAttribute('aria-pressed', 'true');
+
+  await page.reload();
+  await play.click();
+  await expect(inlineLoop).toHaveAttribute('aria-pressed', 'true');
+  await expect(iframe).toHaveAttribute('data-mock-calls', JSON.stringify(['mute', 'play:muted']));
+  await iframe.dispatchEvent('mock-ended');
+  await expect(iframe).toHaveAttribute(
+    'data-mock-calls',
+    JSON.stringify(['mute', 'play:muted', ['seek', 0, true], 'play:muted']),
+  );
+  await zoom.selectOption('10');
+  await toolbarLoop.click();
+  await expect(toolbarLoop).toHaveAttribute('aria-pressed', 'false');
+  await iframe.dispatchEvent('mock-ended');
+  await expect(iframe).toHaveCount(0);
 });
 
 test('finger taps outside playback bring up the ribbon and preserve single-tap replay', async ({

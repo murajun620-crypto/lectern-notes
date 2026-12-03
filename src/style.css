@@ -2485,6 +2485,11 @@ body,
 .toolbar-video-actions button:focus-visible {
   background: #e9eee5;
 }
+.video-playback-actions button[aria-pressed='true'],
+.toolbar-video-actions button[aria-pressed='true'] {
+  background: #e1eee4;
+  color: #22523e;
+}
 .toolbar-video-actions .video-close {
   display: flex;
   justify-content: center;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Play,
@@ -12,6 +12,7 @@ import {
   RotateCw,
   PanelTopClose,
   PanelTopOpen,
+  Repeat,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -32,12 +33,14 @@ export type PlaybackActions = {
   toggleSize: () => void;
   muted: boolean | null;
   toggleMute: () => void;
+  loop: boolean | null;
+  toggleLoop: () => void;
   close: () => void;
 };
 export type RegisterPlayback = (key: string, actions: PlaybackActions | null) => void;
 
 export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
-  const { enlarged, canResize, toggleSize, muted, toggleMute, close } = actions;
+  const { enlarged, canResize, toggleSize, muted, toggleMute, loop, toggleLoop, close } = actions;
   const audioLabel = muted ? '動画のミュートを解除' : '動画をミュート';
   return (
     <>
@@ -53,6 +56,17 @@ export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
       {muted !== null && (
         <button type="button" title={audioLabel} aria-label={audioLabel} onClick={toggleMute}>
           {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+        </button>
+      )}
+      {loop !== null && (
+        <button
+          type="button"
+          title="繰り返し再生"
+          aria-label="繰り返し再生"
+          aria-pressed={loop}
+          onClick={toggleLoop}
+        >
+          <Repeat size={18} />
         </button>
       )}
       <button
@@ -73,6 +87,7 @@ type Player = {
   destroy(): void;
   playVideo(): void;
   pauseVideo(): void;
+  seekTo(seconds: number, allowSeekAhead: boolean): void;
   mute(): void;
   unMute(): void;
   isMuted(): boolean;
@@ -162,6 +177,11 @@ export default function VideoBox({
   const box = useRef<HTMLDivElement>(null),
     host = useRef<HTMLDivElement>(null),
     player = useRef<Player | undefined>(undefined);
+  // YouTube's callbacks use the latest settings without recreating the active player.
+  const currentVideo = useRef({ video: v, onChange });
+  useLayoutEffect(() => {
+    currentVideo.current = { video: v, onChange };
+  }, [v, onChange]);
   const drag = useRef<{
     x: number;
     y: number;
@@ -188,6 +208,12 @@ export default function VideoBox({
     else player.current.mute();
     setMuted(!muted);
   }, [muted]);
+  const toggleLoop = useCallback(() => {
+    const { video, onChange } = currentVideo.current;
+    const next = { ...video, loop: !video.loop };
+    currentVideo.current.video = next;
+    onChange(next);
+  }, []);
   const close = useCallback(() => onClosePlayback(playbackKey), [playbackKey, onClosePlayback]);
   const compact = shown.width * scale < 180;
   const align =
@@ -220,7 +246,22 @@ export default function VideoBox({
     ),
   );
   const audioState = error ? null : muted;
-  const playbackWidth = 84 + (canResize ? 44 : 0) + (audioState !== null ? 44 : 0);
+  const loopState = error ? null : v.loop === true;
+  const actions = useMemo<PlaybackActions>(
+    () => ({
+      enlarged,
+      canResize,
+      toggleSize,
+      muted: audioState,
+      toggleMute,
+      loop: loopState,
+      toggleLoop,
+      close,
+    }),
+    [enlarged, canResize, toggleSize, audioState, toggleMute, loopState, toggleLoop, close],
+  );
+  const playbackWidth =
+    84 + (canResize ? 44 : 0) + (audioState !== null ? 44 : 0) + (loopState !== null ? 44 : 0);
   const playbackHeight = 44;
   const playbackY = top >= playbackHeight + 10 ? top - playbackHeight - 6 : bottom + 6;
   const showLocalPlayback =
@@ -230,27 +271,9 @@ export default function VideoBox({
     playbackY + playbackHeight <= screenHeight - 4;
   useEffect(() => {
     if (!playing || showLocalPlayback) return;
-    registerPlayback(playbackKey, {
-      enlarged,
-      canResize,
-      toggleSize,
-      muted: audioState,
-      toggleMute,
-      close,
-    });
+    registerPlayback(playbackKey, actions);
     return () => registerPlayback(playbackKey, null);
-  }, [
-    playing,
-    showLocalPlayback,
-    playbackKey,
-    enlarged,
-    canResize,
-    toggleSize,
-    audioState,
-    toggleMute,
-    close,
-    registerPlayback,
-  ]);
+  }, [playing, showLocalPlayback, playbackKey, actions, registerPlayback]);
   const startPlayback = () => {
     onDeselect();
     setEnlarged(false);
@@ -328,14 +351,21 @@ export default function VideoBox({
                 )[e.data] || `再生できませんでした（${e.data}）。`,
               );
             },
-            onAutoplayBlocked: () => setBlocked(true),
+            onAutoplayBlocked: () => {
+              if (!cancelled) setBlocked(true);
+            },
             onStateChange: (e: { data: number }) => {
               if (cancelled) return;
-              if (e.data === 0) {
-                close();
-                return;
-              }
               setPlaybackState(e.data);
+              if (e.data === 0) {
+                const target = player.current;
+                if (currentVideo.current.video.loop && target) {
+                  target.seekTo(0, true);
+                  target.playVideo();
+                } else {
+                  close();
+                }
+              }
               if (e.data === 1) setBlocked(false);
             },
           },
@@ -445,9 +475,7 @@ export default function VideoBox({
               width: playbackWidth,
             }}
           >
-            <PlaybackButtons
-              actions={{ enlarged, canResize, toggleSize, muted: audioState, toggleMute, close }}
-            />
+            <PlaybackButtons actions={actions} />
           </div>,
           controls,
         )}
