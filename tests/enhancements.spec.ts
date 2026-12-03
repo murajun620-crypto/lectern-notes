@@ -2033,7 +2033,7 @@ test('YouTube loop replays in place and the per-video setting survives reopening
   await expect(iframe).toHaveCount(0);
 });
 
-test('finger taps outside playback bring up the ribbon and preserve single-tap replay', async ({
+test('finger taps outside a video keep playback running in normal and fullscreen views', async ({
   browser,
 }) => {
   const context = await browser.newContext({
@@ -2042,6 +2042,9 @@ test('finger taps outside playback bring up the ribbon and preserve single-tap r
     hasTouch: true,
   });
   try {
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
+    });
     const page = await context.newPage();
     await mockYoutube(page);
     await demo(page);
@@ -2055,15 +2058,34 @@ test('finger taps outside playback bring up the ribbon and preserve single-tap r
     const play = box.getByRole('button', { name: '動画をページ内で再生', exact: true });
     const thumb = box.getByRole('button', { name: 'サムネイルを選択', exact: true });
     const ribbon = page.locator('.stage-video-controls .video-handle');
+    const iframe = box.getByTitle('YouTube動画', { exact: true });
+    const startup = JSON.stringify(['mute', 'play:muted']);
     await play.tap();
-    await expect(box.locator('iframe')).toBeVisible();
-    const r = (await box.boundingBox())!;
-    await page.touchscreen.tap(Math.round(r.x + r.width / 2), Math.round(r.y + r.height + 35));
-    await expect(ribbon).toBeVisible();
-    await expect(box.locator('iframe')).toHaveCount(0);
-    await play.tap();
-    await expect(box.locator('iframe')).toBeVisible();
+    await expect(iframe).toHaveAttribute('data-mock-calls', startup);
+    await iframe.evaluate((frame) => frame.setAttribute('data-instance', 'original'));
+    const tapOutside = async () => {
+      const bounds = (await box.boundingBox())!;
+      await page.touchscreen.tap(
+        Math.round(bounds.x + bounds.width / 2),
+        Math.round(bounds.y + bounds.height + 35),
+      );
+      await expect(iframe).toHaveAttribute('data-instance', 'original');
+      await expect(iframe).toHaveAttribute('data-mock-calls', startup);
+      await expect(ribbon).toHaveCount(0);
+    };
+    await tapOutside();
+
+    await page.getByRole('button', { name: '全画面表示', exact: true }).tap();
+    await expect(page.getByRole('button', { name: '全画面表示を終了', exact: true })).toBeVisible();
+    await tapOutside();
+
     await page.getByTitle('動画を閉じる', { exact: true }).tap();
+    await expect(iframe).toHaveCount(0);
+    await expect(ribbon).toHaveCount(0);
+    await play.tap();
+    await expect(iframe).toHaveAttribute('data-mock-calls', startup);
+    await page.getByTitle('動画を閉じる', { exact: true }).tap();
+    await expect(iframe).toHaveCount(0);
     await expect(ribbon).toHaveCount(0);
     await thumb.tap({ position: { x: 5, y: 5 } });
     await expect(ribbon).toBeVisible();

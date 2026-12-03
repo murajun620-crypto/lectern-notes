@@ -301,7 +301,6 @@ export default function Stage({
     selection: Set<string>;
     shape: InkSelection | null;
     moved?: boolean;
-    playbackTap?: string;
     pencil?: PencilContact;
     erasure?: { id: string; width: number };
   } | null>(null);
@@ -1171,10 +1170,9 @@ export default function Stage({
     const resize = !!(e.target as Element).closest('[data-ink-resize]');
     const inSelection =
       selectionShape && (resize || hitBounds(selectionShape.bounds, p, 7 / screenScale()));
-    const playbackTap = e.pointerType === 'touch' ? (playingVideo ?? undefined) : undefined;
     const isInk =
-      !playbackTap &&
-      (e.pointerType !== 'touch' || fingerInk || (selectedTool === 'select' && inSelection));
+      e.pointerType !== 'touch' ||
+      (!playingVideo && (fingerInk || (selectedTool === 'select' && inSelection)));
     let kind: GestureKind = 'pan';
     if (isInk) {
       if (selectedTool === 'pen' || selectedTool === 'highlighter') kind = 'draw';
@@ -1209,7 +1207,6 @@ export default function Stage({
       paperRect,
       selection: selectionIds,
       shape: selectionShape,
-      playbackTap,
     };
     if (kind === 'draw') {
       const press = linkPress.current;
@@ -1603,16 +1600,7 @@ export default function Stage({
         const dx = e.clientX - g.client.x;
         const dy = e.clientY - g.client.y;
         const stationary = !g.moved && Math.hypot(dx, dy) < 5;
-        if (
-          g.playbackTap &&
-          g.playbackTap === playingVideo &&
-          stationary &&
-          performance.now() - g.started < 500
-        ) {
-          closePlayback(g.playbackTap);
-          setSelectedVideo(g.playbackTap);
-          if (interacting.current) commitView();
-        } else if (tool === 'select' && stationary) {
+        if (tool === 'select' && stationary) {
           selectAt(g.start, g.original);
           if (interacting.current) commitView();
         } else if (!finishSwipe(dx, dy, g.pan)) finishPan(g.panHistory, e.timeStamp);
