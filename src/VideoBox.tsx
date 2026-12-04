@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Play,
@@ -45,6 +46,7 @@ export type PlaybackActions = {
   toggleControls: () => void;
   playingWithoutControls: boolean | null;
   togglePlayback: () => void;
+  notice: ReactNode;
   close: () => void;
 };
 export type RegisterPlayback = (key: string, actions: PlaybackActions | null) => void;
@@ -63,6 +65,7 @@ export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
     toggleControls,
     playingWithoutControls,
     togglePlayback,
+    notice,
     close,
   } = actions;
   const audioLabel = muted ? '動画のミュートを解除' : '動画をミュート';
@@ -135,12 +138,24 @@ export function PlaybackButtons({ actions }: { actions: PlaybackActions }) {
         <X size={18} />
         閉じる
       </button>
+      {notice && <div className="video-status video-status-toolbar">{notice}</div>}
     </>
   );
 }
 
 type VideoStart = { videoId: string; startSeconds: number };
 type PlaybackSnapshot = { seconds: number; playing: boolean; muted: boolean; volume: number };
+type PlaybackFailure = { message: string; retryable: boolean };
+const playerOrigin = 'https://www.youtube-nocookie.com';
+const playerPermissions = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+const playbackErrors: Record<number, PlaybackFailure> = {
+  2: { message: '動画URLが無効です。', retryable: false },
+  5: { message: 'このブラウザで動画の再生を開始できませんでした。', retryable: true },
+  100: { message: '動画が削除されたか非公開です。', retryable: false },
+  101: { message: 'この動画は埋め込み再生が許可されていません。', retryable: false },
+  150: { message: 'この動画は埋め込み再生が許可されていません。', retryable: false },
+  153: { message: 'YouTubeがLecternを再生元として確認できませんでした。', retryable: true },
+};
 type Player = {
   destroy(): void;
   playVideo(): void;
@@ -156,7 +171,6 @@ type Player = {
   mute(): void;
   unMute(): void;
   isMuted(): boolean;
-  getIframe(): HTMLIFrameElement;
 };
 type YT = { Player: new (el: HTMLElement, options: Record<string, unknown>) => Player };
 declare global {
@@ -166,38 +180,50 @@ declare global {
   }
 }
 let loading: Promise<YT> | undefined;
+let prepared = false;
 function loadApi(): Promise<YT> {
   if (window.YT?.Player) return Promise.resolve(window.YT);
   if (!loading)
     loading = new Promise<YT>((resolve, reject) => {
-      const timer = setTimeout(
-        () =>
-          reject(
-            new Error(
-              'YouTubeに接続できません。ネット接続やコンテンツブロッカーを確認してください。',
-            ),
-          ),
-        15000,
-      );
       const previous = window.onYouTubeIframeAPIReady;
-      window.onYouTubeIframeAPIReady = () => {
-        previous?.();
-        clearTimeout(timer);
-        resolve(window.YT!);
-      };
       const script = document.createElement('script');
-      script.src = 'https://www.youtube.com/iframe_api';
-      script.onerror = () => {
+      const cleanup = () => {
         clearTimeout(timer);
         script.remove();
-        reject(new Error('YouTubeの読み込みに失敗しました。'));
+        if (window.onYouTubeIframeAPIReady === ready) window.onYouTubeIframeAPIReady = previous;
       };
+      const fail = (message: string) => {
+        cleanup();
+        reject(new Error(message));
+      };
+      const ready = () => {
+        if (!window.YT?.Player) {
+          fail('YouTubeプレーヤーを読み込めませんでした。');
+          return;
+        }
+        cleanup();
+        resolve(window.YT);
+        previous?.();
+      };
+      const timer = setTimeout(() => fail('YouTubeへの接続がタイムアウトしました。'), 15000);
+      window.onYouTubeIframeAPIReady = ready;
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.onerror = () => fail('YouTubeの読み込みに失敗しました。');
       document.head.append(script);
     }).catch((e) => {
       loading = undefined;
       throw e;
     });
   return loading;
+}
+function prepareYouTube() {
+  if (prepared || !navigator.onLine) return;
+  prepared = true;
+  const connection = document.createElement('link');
+  connection.rel = 'preconnect';
+  connection.href = playerOrigin;
+  document.head.append(connection);
+  void loadApi().catch(() => {});
 }
 export default function VideoBox({
   video: v,
@@ -235,10 +261,14 @@ export default function VideoBox({
   onDelete: () => void;
 }) {
   const [enlarged, setEnlarged] = useState(false),
-    [error, setError] = useState(''),
+    [failure, setFailure] = useState<PlaybackFailure | null>(null),
+    [slow, setSlow] = useState(false),
     [blocked, setBlocked] = useState(false),
     [muted, setMuted] = useState<boolean | null>(null),
     [playbackState, setPlaybackState] = useState(-1);
+  const [attempt, setAttempt] = useState(0);
+  const error = failure?.message;
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const box = useRef<HTMLDivElement>(null),
     host = useRef<HTMLDivElement>(null),
     player = useRef<Player | undefined>(undefined);
@@ -331,7 +361,6 @@ export default function VideoBox({
   const compact = shown.width * scale < 180;
   const align =
     shown.x + shown.width / 2 > (visibleBounds.left + visibleBounds.right) / 2 ? 'right' : 'left';
-  const statusAbove = shown.y - visibleBounds.top > visibleBounds.bottom - shown.y - shown.height;
   const editWidth = collapsed ? 142 : 210;
   const editHeight = 36;
   const screenWidth = (visibleBounds.right - visibleBounds.left) * scale;
@@ -347,6 +376,9 @@ export default function VideoBox({
     handleLeft = right + 4 + handleSize <= screenWidth ? right + 4 : left - 4 - handleSize;
   }
   const onScreen = right > 0 && left < screenWidth && bottom > 0 && top < screenHeight;
+  useEffect(() => {
+    if (onScreen && !playing) prepareYouTube();
+  }, [onScreen, playing]);
   const alignX = (width: number) =>
     Math.round(
       clamp(align === 'right' ? right - width : left, 4, Math.max(4, screenWidth - width - 4)),
@@ -362,6 +394,84 @@ export default function VideoBox({
   const loopState = error ? null : v.loop === true;
   const controlsState = audioState === null ? null : hideControls;
   const playingWithoutControls = controlsState === true ? videoPlaying : null;
+  const offerNativePlay = !error && (blocked || (slow && muted !== null));
+  const playbackWidth =
+    84 +
+    44 *
+      (Number(canResize) +
+        Number(audioState !== null) +
+        2 * Number(loopState !== null) +
+        Number(controlsState !== null) +
+        Number(playingWithoutControls !== null));
+  const playbackHeight = 44;
+  const playbackY = top >= playbackHeight + 10 ? top - playbackHeight - 6 : bottom + 6;
+  const roomForPlayback =
+    !!controls &&
+    onScreen &&
+    screenWidth >= playbackWidth + 8 &&
+    playbackY + playbackHeight <= screenHeight - 4;
+  const statusWidth = Math.min(246, Math.max(0, screenWidth - 8));
+  const toolbarAbove = roomForPlayback && playbackY < top;
+  const toolbarBelow = roomForPlayback && !toolbarAbove;
+  const statusTop = top - (toolbarAbove ? playbackHeight + 12 : 6);
+  const statusBottom = bottom + (toolbarBelow ? playbackHeight + 12 : 6);
+  const statusPosition =
+    statusTop > screenHeight - statusBottom
+      ? { bottom: Math.round(screenHeight - statusTop) }
+      : { top: Math.round(statusBottom) };
+  const notice = useMemo(() => {
+    if (!error && !blocked && !slow) return null;
+    const message =
+      error ??
+      (blocked
+        ? hideControls
+          ? '自動再生が止められました。動画内の再生ボタンを表示してタップしてください。'
+          : '自動再生が止められました。動画内の ▶ をタップしてください。'
+        : '動画の読み込みに時間がかかっています。');
+    return (
+      <>
+        <p role={error ? 'alert' : 'status'}>
+          {message}
+          {offerNativePlay && !blocked && !hideControls && ' 動画内に ▶ があればタップできます。'}
+        </p>
+        <div className="video-status-actions">
+          {offerNativePlay && hideControls && (
+            <button type="button" onClick={toggleControls}>
+              動画内の再生ボタンを表示
+            </button>
+          )}
+          {(failure?.retryable || (!error && slow && !blocked)) && (
+            <button type="button" onClick={retry}>
+              再読み込み
+            </button>
+          )}
+          <a
+            href={`https://www.youtube.com/watch?v=${v.videoId}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            YouTubeで開く <ExternalLink size={14} />
+          </a>
+        </div>
+      </>
+    );
+  }, [
+    error,
+    blocked,
+    slow,
+    hideControls,
+    offerNativePlay,
+    failure?.retryable,
+    toggleControls,
+    retry,
+    v.videoId,
+  ]);
+  // Keep the recovery actions accessible when a zoomed video fills its PDF viewport.
+  const noticeInToolbar = Boolean(
+    notice && (!controls || !onScreen || Math.max(statusTop, screenHeight - statusBottom) < 112),
+  );
+  const showLocalPlayback = roomForPlayback && !noticeInToolbar;
+  const toolbarNotice = noticeInToolbar ? notice : null;
   const actions = useMemo<PlaybackActions>(
     () => ({
       enlarged,
@@ -376,6 +486,7 @@ export default function VideoBox({
       toggleControls,
       playingWithoutControls,
       togglePlayback,
+      notice: toolbarNotice,
       close,
     }),
     [
@@ -391,24 +502,10 @@ export default function VideoBox({
       toggleControls,
       playingWithoutControls,
       togglePlayback,
+      toolbarNotice,
       close,
     ],
   );
-  const playbackWidth =
-    84 +
-    44 *
-      (Number(canResize) +
-        Number(audioState !== null) +
-        2 * Number(loopState !== null) +
-        Number(controlsState !== null) +
-        Number(playingWithoutControls !== null));
-  const playbackHeight = 44;
-  const playbackY = top >= playbackHeight + 10 ? top - playbackHeight - 6 : bottom + 6;
-  const showLocalPlayback =
-    !!controls &&
-    onScreen &&
-    screenWidth >= playbackWidth + 8 &&
-    playbackY + playbackHeight <= screenHeight - 4;
   useEffect(() => {
     if (!playing || showLocalPlayback) return;
     registerPlayback(playbackKey, actions);
@@ -431,51 +528,58 @@ export default function VideoBox({
     setPreview(next);
   };
   useEffect(() => {
-    if (!playing) return;
+    const container = host.current;
+    if (!playing || !container) return;
     const resume = resumePlayback.current;
     resumePlayback.current = undefined;
     let cancelled = false,
       ready = false,
-      timer: ReturnType<typeof setTimeout> | undefined,
       audioPoll: ReturnType<typeof setInterval> | undefined;
-    setError('');
+    setFailure(null);
+    setSlow(false);
     setBlocked(false);
     setMuted(null);
     setPlaybackState(-1);
+    const slowNotice = setTimeout(() => setSlow(true), 5000);
+    const readyTimeout = setTimeout(
+      () =>
+        setFailure({
+          message: 'YouTubeプレーヤーから応答がありません。',
+          retryable: true,
+        }),
+      18000,
+    );
+    const playerVars = {
+      enablejsapi: 1,
+      playsinline: 1,
+      controls: hideControls ? 0 : 1,
+      rel: 0,
+      origin: location.origin,
+    };
+    const embed = new URL(`/embed/${v.videoId}`, playerOrigin);
+    for (const [key, value] of Object.entries(playerVars))
+      embed.searchParams.set(key, String(value));
+    const iframe = document.createElement('iframe');
+    iframe.title = 'YouTube動画';
+    iframe.allow = playerPermissions;
+    iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.src = embed.href;
+    container.append(iframe);
     void loadApi()
       .then((YT) => {
-        if (cancelled || !host.current) return;
-        const el = document.createElement('div');
-        host.current.append(el);
-        timer = setTimeout(
-          () =>
-            setError(
-              'プレーヤーから応答がありません。通信環境を確認するか、代替リンクを開いてください。',
-            ),
-          18000,
-        );
-        player.current = new YT.Player(el, {
-          host: 'https://www.youtube-nocookie.com',
+        if (cancelled) return;
+        player.current = new YT.Player(iframe, {
+          host: playerOrigin,
           videoId: v.videoId,
           width: '100%',
           height: '100%',
-          playerVars: {
-            playsinline: 1,
-            controls: hideControls ? 0 : 1,
-            rel: 0,
-            origin: location.origin,
-          },
+          playerVars,
           events: {
             onReady: ({ target }: { target: Player }) => {
               if (cancelled) return;
               ready = true;
-              clearTimeout(timer);
-              const iframe = target.getIframe();
-              if (iframe) {
-                iframe.title = 'YouTube動画';
-                iframe.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
-                iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-              }
+              clearTimeout(readyTimeout);
+              setFailure(null);
               const muted = resume?.muted ?? true;
               if (muted) target.mute();
               else target.unMute();
@@ -484,7 +588,10 @@ export default function VideoBox({
                 target.setVolume(resume.volume);
                 const start = { videoId: v.videoId, startSeconds: resume.seconds };
                 if (resume.playing) target.loadVideoById(start);
-                else target.cueVideoById(start);
+                else {
+                  target.cueVideoById(start);
+                  clearTimeout(slowNotice);
+                }
               } else if (currentVideo.current.video.loop && currentVideo.current.video.loopRange) {
                 target.loadVideoById({
                   videoId: v.videoId,
@@ -501,23 +608,21 @@ export default function VideoBox({
             },
             onError: (e: { data: number }) => {
               if (cancelled) return;
-              clearTimeout(timer);
+              clearTimeout(readyTimeout);
+              clearTimeout(slowNotice);
               clearInterval(audioPoll);
-              setError(
-                (
-                  {
-                    2: '動画URLが無効です。',
-                    5: 'このブラウザで再生できません。',
-                    100: '動画が削除されたか非公開です。',
-                    101: 'この動画は埋め込み再生が許可されていません。',
-                    150: 'この動画は埋め込み再生が許可されていません。',
-                    153: 'YouTubeが再生元を確認できませんでした。広告・追跡ブロックやリファラー設定を確認してください。',
-                  } as Record<number, string>
-                )[e.data] || `再生できませんでした（${e.data}）。`,
+              setFailure(
+                playbackErrors[e.data] ?? {
+                  message: `再生できませんでした（${e.data}）。`,
+                  retryable: true,
+                },
               );
             },
             onAutoplayBlocked: () => {
-              if (!cancelled) setBlocked(true);
+              if (cancelled) return;
+              clearTimeout(slowNotice);
+              setSlow(false);
+              setBlocked(true);
             },
             onStateChange: (e: { data: number }) => {
               if (cancelled) return;
@@ -533,17 +638,25 @@ export default function VideoBox({
                   close();
                 }
               }
-              if (e.data === 1) setBlocked(false);
+              if (e.data === 1 || e.data === 2) {
+                clearTimeout(slowNotice);
+                setSlow(false);
+                setBlocked(false);
+              }
             },
           },
         });
       })
       .catch((e) => {
-        if (!cancelled) setError((e as Error).message);
+        if (cancelled) return;
+        clearTimeout(readyTimeout);
+        clearTimeout(slowNotice);
+        setFailure({ message: (e as Error).message, retryable: true });
       });
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      clearTimeout(readyTimeout);
+      clearTimeout(slowNotice);
       clearInterval(audioPoll);
       const target = player.current;
       const next = currentVideo.current;
@@ -575,9 +688,9 @@ export default function VideoBox({
       }
       target?.destroy();
       player.current = undefined;
-      host.current?.replaceChildren();
+      container.replaceChildren();
     };
-  }, [playing, v.videoId, hideControls, close]);
+  }, [playing, v.videoId, hideControls, close, attempt]);
   useEffect(() => {
     const range = v.loopRange;
     const target = player.current;
@@ -619,35 +732,11 @@ export default function VideoBox({
       }}
     >
       {playing ? (
-        <>
-          <div
-            ref={host}
-            className="player-host"
-            style={playerViewport(shown, pageScale, displayZoom)}
-          />
-          {(error || blocked) && (
-            <div className={`video-status ${align} ${statusAbove ? 'above' : ''}`}>
-              {error ? (
-                <div className="video-error" role="alert">
-                  <p>{error}</p>
-                  <a
-                    href={`https://www.youtube.com/watch?v=${v.videoId}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    YouTubeで開く <ExternalLink size={14} />
-                  </a>
-                </div>
-              ) : (
-                <span role="status">
-                  {hideControls
-                    ? '再生操作の ▶ をタップしてください'
-                    : '動画内の ▶ をタップしてください'}
-                </span>
-              )}
-            </div>
-          )}
-        </>
+        <div
+          ref={host}
+          className="player-host"
+          style={playerViewport(shown, pageScale, displayZoom)}
+        />
       ) : (
         <>
           <button
@@ -680,6 +769,20 @@ export default function VideoBox({
           </button>
         </>
       )}
+      {playing &&
+        controls &&
+        notice &&
+        !noticeInToolbar &&
+        createPortal(
+          <div
+            className="video-status"
+            data-video-control=""
+            style={{ left: alignX(statusWidth), width: statusWidth, ...statusPosition }}
+          >
+            {notice}
+          </div>,
+          controls,
+        )}
       {playing &&
         showLocalPlayback &&
         controls &&

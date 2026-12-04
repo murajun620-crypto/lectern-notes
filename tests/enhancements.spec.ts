@@ -73,9 +73,20 @@ async function nativeTouch(
     { type, points, changed },
   );
 }
-async function mockYoutube(page: Page) {
-  await page.route('https://www.youtube.com/iframe_api', (route) =>
-    route.fulfill({
+async function mockYoutube(
+  page: Page,
+  {
+    failApi,
+    stallFirstPlayer = false,
+    blockAutoplay = false,
+  }: { failApi?: () => boolean; stallFirstPlayer?: boolean; blockAutoplay?: boolean } = {},
+) {
+  await page.route('https://www.youtube-nocookie.com/embed/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Mock video</title>' }),
+  );
+  await page.route('https://www.youtube.com/iframe_api', (route) => {
+    if (failApi?.()) return route.abort();
+    return route.fulfill({
       contentType: 'application/javascript',
       body: `
         let instance = 0;
@@ -87,13 +98,20 @@ async function mockYoutube(page: Page) {
             this.volume = 100;
             this.state = -1;
             this.calls = [];
-            this.iframe = document.createElement('iframe');
-            this.iframe.src = 'about:blank';
+            this.iframe = el;
+            if (!(el instanceof HTMLIFrameElement)) {
+              this.iframe = document.createElement('iframe');
+              this.iframe.src = 'about:blank';
+              el.replaceWith(this.iframe);
+            }
             this.iframe.dataset.mockInstance = String(++instance);
             this.iframe.dataset.mockControls = String(options.playerVars?.controls);
-            el.replaceWith(this.iframe);
-            setTimeout(() => options.events.onReady({ target: this }), 20);
+            if (!(${stallFirstPlayer} && instance === 1)) {
+              setTimeout(() => options.events.onReady({ target: this }), 20);
+            }
+            this.iframe.addEventListener('mock-error', () => options.events.onError({ data: 150 }));
             this.iframe.addEventListener('mock-ended', () => this.changeState(0));
+            this.iframe.addEventListener('mock-playing', () => this.changeState(1));
             this.iframe.addEventListener('mock-progress', ({ detail }) => {
               this.time = detail.time;
               this.volume = detail.volume ?? this.volume;
@@ -117,7 +135,14 @@ async function mockYoutube(page: Page) {
           getPlayerState() { return this.state; }
           setVolume(volume) { this.volume = volume; this.record(['volume', volume]); }
           seekTo(seconds, allowSeekAhead) { this.time = seconds; this.record(['seek', seconds, allowSeekAhead]); }
-          playVideo() { this.record(this.muted ? 'play:muted' : 'play:audible'); this.changeState(1); }
+          playVideo() {
+            this.record(this.muted ? 'play:muted' : 'play:audible');
+            if (${blockAutoplay} && this.state === -1) {
+              this.options.events.onAutoplayBlocked({ target: this });
+            } else {
+              this.changeState(1);
+            }
+          }
           pauseVideo() { this.record('pause'); this.changeState(2); }
           loadVideoById({ videoId, startSeconds }) {
             this.time = startSeconds;
@@ -134,8 +159,8 @@ async function mockYoutube(page: Page) {
         } };
         window.onYouTubeIframeAPIReady();
       `,
-    }),
-  );
+    });
+  });
 }
 
 test('finger writing accepts broad contacts and yields to native pinch on a phone-sized viewport', async ({
@@ -1983,7 +2008,7 @@ test('a small Shorts placement plays upright at the saved size and can enlarge o
   await expect(ribbon).toHaveCount(0);
   // The play area remains a one-tap shortcut after closing, including in Pen mode.
   await page.getByRole('button', { name: '動画をページ内で再生', exact: true }).click();
-  await expect(iframe).toBeVisible();
+  await expect(iframe).toHaveAttribute('data-mock-instance', '2');
   await expect(ribbon).toHaveCount(0);
   await iframe.dispatchEvent('mock-ended');
   await expect(iframe).toHaveCount(0);
@@ -2306,31 +2331,118 @@ test('finger taps outside a video keep playback running in normal and fullscreen
   }
 });
 
+test('slow YouTube startup gives a retry without covering or moving the embedded player', async ({
+  page,
+}) => {
+  await mockYoutube(page, { stallFirstPlayer: true });
+  await demo(page);
+  await page.getByRole('button', { name: 'YouTube挿入' }).click();
+  await page.getByLabel('YouTube URL').fill('https://youtu.be/M7lc1UVf-VE');
+  await page.getByRole('button', { name: 'このページに追加' }).click();
+  await page.clock.install();
+
+  const box = page.getByTestId('video-box');
+  const iframe = box.locator('iframe');
+  const slow = page.getByText('動画の読み込みに時間がかかっています。', { exact: false });
+  const retry = page.getByRole('button', { name: '再読み込み', exact: true });
+  const openYoutube = page.getByRole('link', { name: 'YouTubeで開く', exact: true });
+  await box.getByRole('button', { name: '動画をページ内で再生', exact: true }).click();
+  await expect(iframe).toHaveAttribute('data-mock-instance', '1');
+  await expect(iframe).toHaveAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  await expect(iframe).toHaveAttribute('allow', /\bautoplay\b/);
+  await expect(retry).toBeHidden();
+  await expect(slow).toBeHidden();
+  await page.clock.fastForward(6000);
+  await expect(slow).toBeVisible();
+  await expect(retry).toBeVisible();
+  await expect(openYoutube).toHaveAttribute('href', 'https://www.youtube.com/watch?v=M7lc1UVf-VE');
+  const [messageBounds, frameBounds] = await Promise.all([
+    page.locator('.video-status').boundingBox(),
+    iframe.boundingBox(),
+  ]);
+  expect(
+    messageBounds!.y >= frameBounds!.y + frameBounds!.height ||
+      messageBounds!.y + messageBounds!.height <= frameBounds!.y,
+  ).toBe(true);
+
+  const zoom = page.getByLabel('表示倍率', { exact: true });
+  await zoom.selectOption('10');
+  await expect(
+    page.locator('.toolbar-video-actions').getByRole('button', { name: '再読み込み' }),
+  ).toBeVisible();
+  await zoom.selectOption('1');
+  await page.clock.fastForward(13000);
+  await expect(page.getByRole('alert')).toContainText('YouTubeプレーヤーから応答がありません。');
+  await retry.click();
+  await expect(iframe).toHaveAttribute('data-mock-instance', '2');
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  await expect(slow).toBeHidden();
+  await expect(retry).toBeHidden();
+});
+
+test('a YouTube API load failure can be retried from the handout', async ({ page }) => {
+  let fail = true;
+  await mockYoutube(page, { failApi: () => fail });
+  await demo(page);
+  await page.getByRole('button', { name: 'YouTube挿入' }).click();
+  await page.getByLabel('YouTube URL').fill('https://youtu.be/M7lc1UVf-VE');
+  await page.getByRole('button', { name: 'このページに追加' }).click();
+
+  const box = page.getByTestId('video-box');
+  const retry = page.getByRole('button', { name: '再読み込み', exact: true });
+  await box.getByRole('button', { name: '動画をページ内で再生', exact: true }).click();
+  await expect(retry).toBeVisible();
+  await expect(page.getByRole('link', { name: 'YouTubeで開く', exact: true })).toBeVisible();
+  fail = false;
+  await retry.click();
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  await expect(retry).toBeHidden();
+});
+
+test('autoplay blocked by the browser offers native playback and a YouTube link', async ({
+  page,
+}) => {
+  await mockYoutube(page, { blockAutoplay: true });
+  await demo(page);
+  await page.getByRole('button', { name: 'YouTube挿入' }).click();
+  await page.getByLabel('YouTube URL').fill('https://youtu.be/M7lc1UVf-VE');
+  await page.getByRole('button', { name: 'このページに追加' }).click();
+
+  const box = page.getByTestId('video-box');
+  const iframe = box.getByTitle('YouTube動画', { exact: true });
+  const play = box.getByRole('button', { name: '動画をページ内で再生', exact: true });
+  const blocked = page.getByText('自動再生が止められました', { exact: false });
+  await play.click();
+  await expect(blocked).toBeVisible();
+  await expect(page.getByRole('link', { name: 'YouTubeで開く', exact: true })).toHaveAttribute(
+    'href',
+    'https://www.youtube.com/watch?v=M7lc1UVf-VE',
+  );
+  await expect(iframe).toHaveAttribute('data-mock-controls', '1');
+  await iframe.dispatchEvent('mock-playing');
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  await expect(blocked).toBeHidden();
+  await expect(iframe).toHaveAttribute('data-mock-instance', '1');
+
+  await page.getByRole('button', { name: 'YouTubeの操作バーを隠す', exact: true }).click();
+  await expect(iframe).toHaveAttribute('data-mock-controls', '0');
+  await page.getByTitle('動画を閉じる', { exact: true }).click();
+  await play.click();
+  await expect(blocked).toBeVisible();
+  const nativePlay = page.getByRole('button', { name: '動画内の再生ボタンを表示', exact: true });
+  await nativePlay.click();
+  await expect(iframe).toHaveAttribute('data-mock-controls', '1');
+  await expect(nativePlay).toBeHidden();
+  await iframe.dispatchEvent('mock-playing');
+  await expect(box).toHaveAttribute('data-player-state', '1');
+  await expect(blocked).toBeHidden();
+});
+
 test('collapsed videos retain their placement and play silently until the player responds', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
-  await page.route('https://www.youtube.com/iframe_api', (route) =>
-    route.fulfill({
-      contentType: 'application/javascript',
-      body: `
-        window.YT = { Player: class {
-          constructor(el, options) {
-            this.muted = false;
-            this.iframe = document.createElement('iframe');
-            this.iframe.src = 'about:blank';
-            el.replaceWith(this.iframe);
-            this.iframe.addEventListener('mock-error', () => options.events.onError({ data: 150 }));
-          }
-          mute() { this.muted = true; }
-          unMute() { this.muted = false; }
-          isMuted() { return this.muted; }
-          destroy() { this.iframe.remove(); }
-        } };
-        window.onYouTubeIframeAPIReady();
-      `,
-    }),
-  );
+  await mockYoutube(page, { stallFirstPlayer: true });
   await demo(page);
   await page.getByRole('button', { name: 'YouTube挿入' }).click();
   await page.getByLabel('YouTube URL').fill('https://www.youtube.com/shorts/M7lc1UVf-VE');
@@ -2371,20 +2483,21 @@ test('collapsed videos retain their placement and play silently until the player
   await expect(unfold).toHaveCount(0);
   await play.click();
   const iframe = box.locator('iframe');
-  await expect(iframe).toBeVisible();
+  await expect(iframe).toHaveAttribute('data-mock-instance', '1');
   await expect(box.getByText('YouTubeに接続中…', { exact: true })).toHaveCount(0);
   const player = (await box.boundingBox())!;
   expect(player.width / player.height).toBeCloseTo(9 / 16);
   expect(player.height).toBeGreaterThan(marker.height);
   expect(await pageAnchor()).toEqual(anchorBeforePlay);
   await iframe.dispatchEvent('mock-error');
-  await expect(box.getByRole('alert')).toContainText(
+  await expect(page.getByRole('alert')).toContainText(
     'この動画は埋め込み再生が許可されていません。',
   );
-  await expect(box.getByRole('link', { name: 'YouTubeで開く' })).toHaveAttribute(
+  await expect(page.getByRole('link', { name: 'YouTubeで開く' })).toHaveAttribute(
     'href',
     'https://www.youtube.com/watch?v=M7lc1UVf-VE',
   );
+  await expect(page.getByRole('button', { name: '再読み込み', exact: true })).toBeHidden();
   await page.getByTitle('動画を閉じる', { exact: true }).click();
   await expect(select).toBeVisible();
   await expect(thumbnail).toHaveCount(0);

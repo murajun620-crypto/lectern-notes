@@ -1624,37 +1624,50 @@ h3 {
   border: 0;
   border-radius: 6px;
 }
-.video-status.left {
-  left: 0;
-}
-.video-status.right {
-  right: 0;
-}
 .video-status {
   position: absolute;
-  top: calc(100% + 4px);
-  width: 210px;
-  padding: 8px 10px;
+  padding: 8px;
   border-radius: 6px;
-  background: #1a302cf5;
+  background: #1a302c;
   color: #f1f5eb;
-  font-size: 11px;
-  line-height: 1.8;
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 2px 8px #0003;
   z-index: 1;
 }
-.video-status.above {
-  top: auto;
-  bottom: calc(100% + 4px);
+.video-status p {
+  margin: 0 2px 4px;
 }
-.video-error p {
-  margin: 0 0 4px;
+.video-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
-.video-error a {
+.video-status-actions :is(a, button) {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #c0d5a6;
-  font-size: 11px;
+  min-height: 42px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: #ffffff16;
+  color: inherit;
+  font-size: 12px;
+  text-decoration: none;
+}
+.video-status-actions :is(a, button):is(:hover, :focus-visible) {
+  background: #ffffff24;
+}
+.toolbar-video-actions .video-status-toolbar {
+  position: static;
+  max-width: min(246px, 85vw);
+  margin-inline-start: 4px;
+}
+.video-status-toolbar .video-status-actions button {
+  display: flex;
+  width: auto;
+  height: auto;
+  padding: 0 8px;
 }
 dialog {
   color: #2e4438;

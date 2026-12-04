@@ -365,6 +365,9 @@ test('lined and grid paper survive reload and export as vector rules', async ({ 
 test('YouTube placement controls appear on selection and stay available in fullscreen', async ({
   page,
 }) => {
+  await page.route('https://www.youtube-nocookie.com/embed/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Test video</title>' }),
+  );
   await page.route('https://www.youtube.com/iframe_api', (route) =>
     route.fulfill({
       contentType: 'application/javascript',
@@ -374,6 +377,7 @@ test('YouTube placement controls appear on selection and stay available in fulls
           constructor(el, options) {
             this.muted = false;
             this.iframe = document.createElement('iframe');
+            this.iframe.title = el.title;
             this.iframe.src = 'about:blank';
             el.replaceWith(this.iframe);
             window.__ytOptions = { videoId: options.videoId, playerVars: options.playerVars };

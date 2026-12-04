@@ -572,6 +572,9 @@ test('continuous page focus keeps the sharp PDF pixels aligned across a touch re
 });
 
 test('video placement and inline player stay aligned after compositor zoom', async ({ page }) => {
+  await page.route('https://www.youtube-nocookie.com/embed/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Test video</title>' }),
+  );
   await page.route('https://www.youtube.com/iframe_api', (route) =>
     route.fulfill({
       contentType: 'application/javascript',
@@ -580,6 +583,7 @@ test('video placement and inline player stay aligned after compositor zoom', asy
           constructor(el, options) {
             this.muted = false;
             this.iframe = document.createElement('iframe');
+            this.iframe.title = el.title;
             this.iframe.src = 'about:blank';
             el.replaceWith(this.iframe);
             window.__playerCount = (window.__playerCount || 0) + 1;
